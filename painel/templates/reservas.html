@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% block titulo %}Reservas{% endblock %}
+
+{% block conteudo %}
+<style>
+  .campos-res{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));
+    gap:.8rem 1rem;align-items:end}
+  .campos-res .largo{grid-column:1/-1}
+  .campos-res input{width:100%;box-sizing:border-box}
+  .reserva .cabeca{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;
+    align-items:baseline}
+  .reserva h3{margin:0;font-size:1rem;color:var(--texto);text-transform:none;letter-spacing:0}
+  .reserva .numeros{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5rem,1fr));
+    gap:.6rem;margin:.8rem 0}
+  .reserva .numeros div{padding:.45rem .6rem;border:1px solid var(--borda);border-radius:7px}
+  .reserva .numeros span{display:block;font-size:.7rem;text-transform:uppercase;
+    letter-spacing:.04em;color:var(--suave)}
+  .reserva .numeros strong{font-variant-numeric:tabular-nums}
+  .barra-saldo{height:8px;border-radius:4px;background:var(--pendente-fraco);overflow:hidden}
+  .barra-saldo i{display:block;height:100%;background:var(--ok)}
+  .reserva details{margin-top:.6rem}
+  .reserva details summary{cursor:pointer;font-size:.85rem;color:var(--suave)}
+</style>
+
+<h1>Reservas para compra planejada</h1>
+<p class="sub">
+  Um valor separado mês a mês até a data da compra — renovação de parque,
+  troca de servidor. A previsão soma o aporte de cada mês; quando a compra é
+  lançada usando a reserva, ela sai do saldo juntado e só o que passar dele
+  soma de novo.
+</p>
+{% set aba = 'reservas' %}
+{% include "_abas_orcamento.html" %}
+
+<details class="cartao" {{ 'open' if not reservas or erro }}>
+  <summary style="cursor:pointer;font-weight:600">+ Nova reserva</summary>
+  <form method="post" action="/lancamentos/reservas/nova" style="margin-top:.9rem">
+    <input type="hidden" name="competencia" value="{{ competencia }}">
+    <div class="campos-res">
+      <div class="largo"><label for="r-descricao">Para quê</label>
+        <input id="r-descricao" name="descricao" required maxlength="200"
+               placeholder="ex.: renovação do parque tecnológico"></div>
+      <div><label for="r-valor">Valor total (R$)</label>
+        <input id="r-valor" name="valor" required inputmode="decimal" placeholder="0,00"></div>
+      <div><label for="r-inicio">Primeiro aporte</label>
+        <input id="r-inicio" name="inicio" type="month" required value="{{ competencia }}"></div>
+      <div><label for="r-alvo">Mês da compra (último aporte)</label>
+        <input id="r-alvo" name="alvo" type="month" required value="{{ competencia.somar(11) }}"></div>
+      <div class="largo"><label for="r-obs">Observação</label>
+        <input id="r-obs" name="observacao" maxlength="500"></div>
+    </div>
+    <p data-previa-reserva style="font-size:.86rem;color:var(--suave);margin:.7rem 0 0"></p>
+    <div class="barra-acoes"><button class="principal" type="submit">Criar reserva</button></div>
+  </form>
+</details>
+
+{% for r in reservas %}
+{% set saldo = saldos.get(r.id, 0) %}
+<div class="cartao reserva {{ 'riscado' if r.cancelada }}">
+  <div class="cabeca">
+    <h3 class="{{ 'descricao' if r.cancelada }}">{{ r.descricao }}
+      {% if r.cancelada %}<span class="pastilha erro">cancelada</span>
+      {% elif r.encerrada_em %}<span class="pastilha pulado">aportes encerrados em {{ r.encerrada_em.extenso }}</span>
+      {% endif %}</h3>
+    <span style="color:var(--suave);font-size:.85rem">
+      {{ r.inicio.extenso }} → {{ r.alvo.extenso }} · {{ r.meses | length }} aporte(s)</span>
+  </div>
+  <div class="numeros">
+    <div><span>Valor planejado</span><strong>{{ r.valor | moeda }}</strong></div>
+    <div><span>Aporte por mês</span><strong>{{ (r.aporte_mensal / 100) | moeda }}</strong></div>
+    <div><span>Saldo no fim de {{ competencia.extenso }}</span><strong>{{ (saldo / 100) | moeda }}</strong></div>
+    {% set lancs = usos.get(r.id, []) %}
+    <div><span>Já usado em compras</span>
+      <strong>{{ ((lancs | sum(attribute='valor_centavos')) / 100) | moeda }}</strong></div>
+  </div>
+  {% if not r.cancelada %}
+  <div class="barra-saldo" title="saldo juntado em relação ao valor planejado">
+    <i style="width:{{ [100, (saldo * 100 / r.valor_centavos) if r.valor_centavos else 0] | min }}%"></i></div>
+  {% endif %}
+  {% if lancs %}
+    <p style="font-size:.85rem;margin:.7rem 0 0">Compras ligadas:
+      {% for l in lancs %}<a href="/lancamentos/{{ l.id }}?competencia={{ competencia }}">{{ l.descricao }}</a> ({{ l.valor | moeda }}){{ ', ' if not loop.last }}{% endfor %}</p>
+  {% endif %}
+  {% if r.observacao %}<p style="font-size:.85rem;color:var(--suave);margin:.5rem 0 0">{{ r.observacao }}</p>{% endif %}
+
+  {% if not r.cancelada %}
+  <details>
+    <summary>Editar</summary>
+    <form method="post" action="/lancamentos/reservas/{{ r.id }}" style="margin-top:.6rem">
+      <input type="hidden" name="competencia" value="{{ competencia }}">
+      <div class="campos-res">
+        <div class="largo"><label>Para quê</label><input name="descricao" value="{{ r.descricao }}" required></div>
+        <div><label>Valor total (R$)</label>
+          <input name="valor" inputmode="decimal" value="{{ ('%.2f' | format(r.valor)).replace('.', ',') }}" required></div>
+        <div><label>Primeiro aporte</label><input name="inicio" type="month" value="{{ r.inicio }}" required></div>
+        <div><label>Mês da compra</label><input name="alvo" type="month" value="{{ r.alvo }}" required></div>
+        <div class="largo"><label>Observação</label><input name="observacao" value="{{ r.observacao }}"></div>
+      </div>
+      <p style="font-size:.8rem;color:var(--suave)">Mudar valor ou período recalcula o aporte de todos os meses, inclusive os que já passaram na previsão.
+        Se a compra só saiu antes do previsto, prefira “Encerrar aportes” abaixo.</p>
+      <div class="barra-acoes"><button type="submit">Salvar</button></div>
+    </form>
+  </details>
+  <details>
+    <summary>{{ 'Reabrir aportes' if r.encerrada_em else 'Encerrar aportes antes do mês da compra' }}</summary>
+    <form method="post" action="/lancamentos/reservas/{{ r.id }}/situacao" class="campos" style="margin-top:.6rem">
+      <input type="hidden" name="competencia" value="{{ competencia }}">
+      {% if r.encerrada_em %}
+        <input type="hidden" name="acao" value="reabrir">
+        <button type="submit">Reabrir até {{ r.alvo.extenso }}</button>
+      {% else %}
+        <input type="hidden" name="acao" value="encerrar">
+        <div><label>Último mês com aporte</label>
+          <input name="ultimo_aporte" type="month" value="{{ competencia }}" required></div>
+        <button type="submit">Encerrar aportes</button>
+      {% endif %}
+    </form>
+  </details>
+  {% endif %}
+  <form method="post" action="/lancamentos/reservas/{{ r.id }}/situacao" style="margin-top:.7rem"
+        {% if not r.cancelada %}onsubmit="return confirm('Cancelar a reserva? Ela sai da previsão, mas continua guardada e pode ser reativada.')"{% endif %}>
+    <input type="hidden" name="competencia" value="{{ competencia }}">
+    <input type="hidden" name="acao" value="{{ 'reativar' if r.cancelada else 'cancelar' }}">
+    <button type="submit" class="{{ 'remover' if not r.cancelada }}">{{ 'Reativar reserva' if r.cancelada else 'Cancelar reserva' }}</button>
+  </form>
+</div>
+{% else %}
+  <div class="cartao"><p class="vazio">Nenhuma reserva ainda.</p></div>
+{% endfor %}
+
+<script>
+(function () {
+  const v = document.getElementById('r-valor'), i = document.getElementById('r-inicio'),
+        a = document.getElementById('r-alvo'), p = document.querySelector('[data-previa-reserva]');
+  if (!v) return;
+  function atualizar() {
+    let t = (v.value || '').replace('R$', '').trim();
+    if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+    const total = Math.round(Number(t) * 100);
+    const [ai, mi] = (i.value || '').split('-').map(Number), [aa, ma] = (a.value || '').split('-').map(Number);
+    const n = (aa * 12 + ma) - (ai * 12 + mi) + 1;
+    if (!(total > 0) || !(n > 0)) { p.textContent = n <= 0 ? 'O mês da compra vem antes do primeiro aporte.' : ''; return; }
+    const r = c => 'R$ ' + (c / 100).toLocaleString('pt-BR', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+    p.textContent = `${n} aporte(s) de ${r(Math.floor(total / n))} por mês` +
+      (total % n ? ` (o 1º com ${r(Math.floor(total / n) + total % n)})` : '') + '.';
+  }
+  [v, i, a].forEach(e => e.addEventListener('input', atualizar));
+  atualizar();
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% import "_lancamento_campos.html" as formulario %}
+{% block titulo %}Avulsos{% endblock %}
+
+{% block conteudo %}
+{{ formulario.estilos() }}
+<h1>Avulsos</h1>
+<p class="sub">
+  Compras e serviços sem vínculo com o mês, fora das contas fixas. Compra parcelada aparece na
+  previsão de cada mês até a última parcela.
+</p>
+{% set aba = 'lancamentos' %}
+{% include "_abas_orcamento.html" %}
+
+{% if not cartoes %}
+  <div class="aviso alerta">
+    Nenhum cartão cadastrado. Para lançar compra no cartão, cadastre-o antes em
+    {% if 'cartoes' in telas_visiveis %}<a href="/configuracao/cartoes?competencia={{ competencia }}">Configuração › Cartões</a>{% else %}Configuração › Cartões{% endif %}.
+  </div>
+{% endif %}
+
+<details class="cartao" {{ 'open' if not ativos or erro }}>
+  <summary style="cursor:pointer;font-weight:600">+ Novo lançamento</summary>
+  <form method="post" action="/lancamentos/novo" style="margin-top:.9rem">
+    <input type="hidden" name="competencia" value="{{ competencia }}">
+    {{ formulario.campos(None, cartoes, cartoes_todos, reservas_ativas, reservas_todas, FORMAS, MAXIMO_PARCELAS, BENEFICIARIOS, PAGANTES, hoje, NATUREZAS) }}
+    <div class="barra-acoes"><button class="principal" type="submit">Gravar lançamento</button></div>
+  </form>
+</details>
+
+<h2>Parcelas em {{ competencia.extenso }}</h2>
+{% if not do_mes %}
+  <div class="cartao"><p class="vazio">Nenhuma parcela de não recorrente cai neste mês.</p></div>
+{% else %}
+<div class="cartao rolagem">
+  <table>
+    <thead><tr><th>Compra</th><th>Beneficiário</th><th>Forma</th><th>Parcela</th>
+      <th style="text-align:right">Valor</th></tr></thead>
+    <tbody>
+    {% for l, p in do_mes %}
+      <tr>
+        <td><a href="/lancamentos/{{ l.id }}?competencia={{ competencia }}">{{ l.descricao }}</a>
+          {% if l.reserva_id and reservas_todas.get(l.reserva_id) %}
+            <span class="pastilha ok" title="paga com o saldo da reserva">reserva: {{ reservas_todas[l.reserva_id].descricao }}</span>
+          {% endif %}</td>
+        <td>{{ l.beneficiario or '—' }}</td>
+        <td>{{ cartoes_todos[l.cartao_id].rotulo if l.cartao_id and cartoes_todos.get(l.cartao_id) else l.forma_rotulo }}</td>
+        <td>{{ p.rotulo }}</td>
+        <td class="num">{{ (p.valor_centavos / 100) | moeda }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+    <tfoot><tr><td colspan="4"><strong>Total do mês</strong></td>
+      <td class="num"><strong>{{ (total_do_mes / 100) | moeda }}</strong></td></tr></tfoot>
+  </table>
+</div>
+{% endif %}
+
+<h2>Todos os lançamentos ativos</h2>
+{% if not ativos %}
+  <div class="cartao"><p class="vazio">Nenhum lançamento ainda.</p></div>
+{% else %}
+<div class="cartao rolagem">
+  <table>
+    <thead><tr><th>Compra em</th><th>O quê</th><th>Beneficiário</th><th>Forma</th>
+      <th style="text-align:right">Total</th><th>Parcelas</th><th>Autorização</th><th></th></tr></thead>
+    <tbody>
+    {% for l in ativos %}
+      <tr>
+        <td>{{ l.data_compra | data_br }}</td>
+        <td>{{ l.descricao }}</td>
+        <td>{{ l.beneficiario or '—' }}</td>
+        <td>{{ cartoes_todos[l.cartao_id].rotulo if l.cartao_id and cartoes_todos.get(l.cartao_id) else l.forma_rotulo }}</td>
+        <td class="num">{{ l.valor | moeda }}</td>
+        <td>{% if l.parcelas == 1 %}à vista · {{ l.primeira_competencia.extenso }}
+            {% else %}{{ l.parcelas }}x · {{ l.primeira_competencia.extenso }} a {{ l.ultima_competencia.extenso }}{% endif %}</td>
+        <td>{% set pr = processos.get(l.id) %}
+          {% if not pr %}<span class="pastilha pulado">não iniciada</span>
+          {% elif pr.concluido %}<span class="pastilha ok">concluída</span>
+          {% elif pr.com_erro %}<a href="/conta/{{ pr.conta_id }}?competencia={{ pr.competencia }}" class="pastilha erro" style="text-decoration:none">{{ pr.feitas }}/{{ pr.total }} · erro</a>
+          {% else %}<a href="/conta/{{ pr.conta_id }}?competencia={{ pr.competencia }}" class="pastilha pendente" style="text-decoration:none">{{ pr.feitas }}/{{ pr.total }} etapas</a>{% endif %}</td>
+        <td style="text-align:right"><a class="botao" href="/lancamentos/{{ l.id }}?competencia={{ competencia }}">Abrir</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{% if cancelados %}
+<details class="cartao">
+  <summary style="cursor:pointer">Cancelados ({{ cancelados | length }}) — fora da previsão, guardados como histórico</summary>
+  <table style="margin-top:.6rem">
+    <tbody>
+    {% for l in cancelados %}
+      <tr class="riscado">
+        <td>{{ l.data_compra | data_br }}</td>
+        <td class="descricao">{{ l.descricao }}</td>
+        <td class="num">{{ l.valor | moeda }}</td>
+        <td>cancelado por {{ l.cancelado_por or '—' }} em {{ l.cancelado_em[:10] | data_br }}
+            {% if l.motivo_cancelamento %}· {{ l.motivo_cancelamento }}{% endif %}</td>
+        <td style="text-align:right"><a class="botao" href="/lancamentos/{{ l.id }}?competencia={{ competencia }}">Abrir</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</details>
+{% endif %}
+
+{{ formulario.script() }}
+{% endblock %}

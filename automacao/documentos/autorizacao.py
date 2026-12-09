@@ -73,6 +73,9 @@ CELULAS: dict[str, str] = {
     "cooperativa": "J29",
     "descricao": "A32",
     "pgto_previsto": "C42",
+    # Só no modelo de compra não recorrente ("Cartão" em I42, "...1234" em
+    # J42). Conta do registro não tem `cartao` e a célula fica como está.
+    "cartao": "J42",
 }
 
 #: Campos que são explicitamente um valor — os únicos autorizados a
@@ -600,6 +603,11 @@ def suprir_vlookup_quebrado(
     devolvida. Por isso o socorro é indexado por coluna, com `None` valendo
     para qualquer uma.
 
+    Valor `""` quer dizer "o cadastro conhece o beneficiário mas não tem
+    esse dado": a célula fica em branco. Uma fórmula que não tem como
+    resolver só pode sair #N/D, e em branco é o que a autorização feita à mão
+    mostra nesse caso.
+
     Args:
         socorros: `{referência: {coluna do VLOOKUP: valor}}`. A chave `None`
             atende qualquer coluna — é o caso do pagante, que só tem CNPJ.
@@ -623,18 +631,23 @@ def suprir_vlookup_quebrado(
                 if socorro is None:
                     socorro = por_coluna.get(None)
                 procurado = escritas.get(referencia)
-                if not socorro or procurado in (None, ""):
+                # `is None`, e não `not`: "" é socorro válido (célula em branco).
+                if socorro is None or procurado in (None, ""):
                     continue
+                o_que_entrou = (
+                    f"o valor do cadastro ({socorro})" if socorro
+                    else "nada — o cadastro não tem esse dado, a célula fica em branco"
+                )
                 # Tabela apagada: não há o que consultar nem layout que
                 # conferir. A fórmula sairia #REF! para qualquer nome, então
                 # o valor do cadastro é estritamente melhor que ela.
                 if achado.group("quebrada"):
                     formula = celula.value
-                    celula.value = socorro
+                    celula.value = socorro or None
                     avisos.append(
                         f"{celula.coordinate}: a fórmula apontava para uma tabela "
                         f"que não existe mais (#REF!) e sairia assim no PDF. "
-                        f"Usei o valor do cadastro ({socorro})."
+                        f"No lugar dela entrou {o_que_entrou}."
                     )
                     registrador.warning(
                         "%s!%s: VLOOKUP com tabela apagada (#REF!) -> %r",
@@ -666,11 +679,11 @@ def suprir_vlookup_quebrado(
                     continue  # o VLOOKUP resolve sozinho; não se mexe
 
                 formula = celula.value
-                celula.value = socorro
+                celula.value = socorro or None
                 avisos.append(
                     f"{celula.coordinate}: a tabela de consulta não tem "
-                    f"{procurado!r}, então a fórmula foi trocada pelo valor do "
-                    f"cadastro ({socorro}). Sem isso a célula sairia como #N/D."
+                    f"{procurado!r}, então no lugar da fórmula entrou "
+                    f"{o_que_entrou}. Sem isso a célula sairia como #N/D."
                 )
                 registrador.info(
                     "%s!%s: %r -> %r (VLOOKUP sem correspondência)",
@@ -1216,6 +1229,8 @@ def preencher(
     beneficiario: str | None = None,
     meio_pgto: str | None = None,
     forma_pgto: str | None = None,
+    centro_custo: str | None = None,
+    natureza: str | None = None,
     destino: Path | str | None = None,
     ambiente_: Ambiente | None = None,
 ) -> ResultadoEtapa:
@@ -1338,11 +1353,13 @@ def preencher(
         "regional": dados.regional,
         "rotulo_documento": dados.rotulo_documento,
         "numero_documento": numero_documento,
-        "centro_custo": dados.centro_custo,
-        "natureza": dados.natureza,
+        # NATUREZA 1 e 2: a escolhida na etapa 3 vale sobre a do registro.
+        "centro_custo": centro_custo or dados.centro_custo,
+        "natureza": natureza or dados.natureza,
         "cooperativa": dados.cooperativa,
         "descricao": texto_descricao,
         "pgto_previsto": dados.pgto_previsto,
+        "cartao": dados.cartao,
     }
 
     alteracoes: dict[str, tuple[Any, Any]] = {}
@@ -1380,15 +1397,17 @@ def preencher(
     # beneficiário por um que a tabela do template não conhece deixava CNPJ,
     # contato, celular e banco em #N/D. Os dados estão no cadastro; entram no
     # lugar das fórmulas que não teriam como resolver.
+    #
+    # Campo vazio no cadastro entra como "" — célula em branco. Antes ele era
+    # omitido e a fórmula ficava: beneficiário cadastrado sem banco/agência
+    # (o comum em compra no cartão) saía com "BANCO #N/D AGENCIA #N/D" no
+    # PDF, onde a autorização feita à mão mostra o campo vazio.
     recebedor = beneficiario_por_nome(nome_beneficiario)
     if recebedor:
-        por_coluna = {
-            coluna: str(getattr(recebedor, campo))
+        socorros[ancora_mesclada(ws, CELULAS["beneficiario"])] = {
+            coluna: str(getattr(recebedor, campo, None) or "")
             for coluna, campo in COLUNAS_BENEFICIARIOS.items()
-            if getattr(recebedor, campo, None)
         }
-        if por_coluna:
-            socorros[ancora_mesclada(ws, CELULAS["beneficiario"])] = por_coluna
 
     if socorros:
         avisos.extend(suprir_vlookup_quebrado(wb, ws, escritas, socorros))

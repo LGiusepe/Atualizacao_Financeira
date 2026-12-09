@@ -74,6 +74,9 @@ class Usuario:
     #: duas pessoas usando a mesma máquina assinam cada uma com o seu.
     funcao: str = ""
     setor: str = ""
+    #: Telefone corporativo do setor, ao lado do telefone geral na assinatura.
+    #: Opcional: em branco, a linha sai só com o número geral da empresa.
+    telefone: str = ""
     #: Molde pessoal do corpo do e-mail. Vazio = vale o `email.corpo` do
     #: settings.yaml, que é o de todo mundo.
     corpo_email: str = ""
@@ -123,6 +126,7 @@ class Usuario:
             "nome": self.nome,
             "funcao": self.funcao,
             "setor": self.setor,
+            "telefone": self.telefone,
             "corpo_email": self.corpo_email,
             "senha": self.senha,
             "precisa_trocar_senha": bool(self.precisa_trocar_senha),
@@ -138,13 +142,26 @@ class Usuario:
 # --------------------------------------------------------------------------- #
 
 
-def assinatura_de(usuario: Usuario | None, empresa: str = "") -> str:
+def assinatura_de(
+    usuario: Usuario | None,
+    empresa: str = "",
+    *,
+    telefone_geral: str = "",
+    site: str = "",
+    endereco: str = "",
+) -> str:
     """
-    O bloco de três linhas que fecha o e-mail da autorização.
+    O bloco de texto que fecha o e-mail da autorização.
 
         Fulana de Tal
         Analista de Sistemas
         TI | Nome da Empresa
+        0800 000 0000 | (00) 0 0000-0000
+        exemplo.com.br
+        Rua Exemplo, 100 – Centro, Cidade – UF
+
+    As três últimas linhas são da empresa (iguais para todo mundo, vêm do
+    settings.yaml); só o segundo telefone é da pessoa.
 
     Campo vazio **some a linha**, não deixa linha em branco: buraco no meio de
     uma assinatura parece mensagem cortada, e um `" | "` solto (setor vazio,
@@ -179,6 +196,14 @@ def assinatura_de(usuario: Usuario | None, empresa: str = "") -> str:
     terceira = " | ".join(p for p in (setor, (empresa or "").strip()) if p)
     if terceira:
         linhas.append(terceira)
+
+    # O segundo telefone é o do setor e é opcional: sem ele a linha sai só com
+    # o geral, sem um " | " sobrando no fim.
+    telefone = str(getattr(usuario, "telefone", "") or "").strip()
+    telefones = " | ".join(p for p in ((telefone_geral or "").strip(), telefone) if p)
+    for linha in (telefones, (site or "").strip(), (endereco or "").strip()):
+        if linha:
+            linhas.append(linha)
 
     return "\n".join(linhas)
 

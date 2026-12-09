@@ -172,6 +172,49 @@
     .submenu-flutuante{left:.75rem;right:.75rem;transform:none;min-width:0}
   }
   main{max-width:1180px;margin:0 auto;padding:1.4rem 1.2rem 4rem}
+
+  /* ---------- Configuração: página com menu lateral ----------
+     A lateral come ~16rem; o <main> alarga o mesmo tanto para a tela de
+     cada configuração continuar com a largura que tinha antes dela. */
+  main.com-lateral{max-width:1440px}
+  .config-layout{display:grid;grid-template-columns:15rem minmax(0,1fr);
+    gap:1.6rem;align-items:start}
+  .config-conteudo{min-width:0}
+  .config-lateral{display:flex;flex-direction:column;gap:.1rem;
+    background:var(--papel);border:1px solid var(--borda);border-radius:10px;
+    padding:.6rem .45rem}
+  .config-lateral .config-titulo{font-weight:650;font-size:.95rem;
+    padding:.2rem .55rem .35rem}
+  .config-lateral .config-grupo{font-size:.68rem;text-transform:uppercase;
+    letter-spacing:.06em;color:var(--suave);font-weight:600;
+    padding:.75rem .55rem .25rem}
+  .config-lateral a{display:block;text-decoration:none;color:var(--texto);
+    font-size:.87rem;padding:.4rem .55rem;border-radius:6px;
+    border-left:3px solid transparent}
+  .config-lateral a .apoio{display:block;font-size:.72rem;color:var(--suave);
+    line-height:1.3}
+  .config-lateral a:hover{background:var(--acento-fraco);color:var(--acento)}
+  .config-lateral a.ativo{background:var(--acento-fraco);color:var(--acento);
+    border-left-color:var(--acento);font-weight:600}
+  .config-lateral a.ativo .apoio{font-weight:400}
+  /* Presa no alto só quando o cabeçalho cabe numa linha: abaixo de 1250px ele
+     ganha altura variável, e um top fixo deixaria a lateral sob ele. */
+  @media (min-width: 1251px){
+    /* max-height: em notebook de tela baixa a lateral inteira não cabe, e
+       presa no alto ela esconderia os últimos itens até o fim da página. */
+    .config-lateral{position:sticky;top:4.6rem;max-height:calc(100vh - 5.6rem);
+      overflow-y:auto}
+  }
+  /* Em tela estreita a lateral vira uma faixa de abas que rola para o lado,
+     acima do conteúdo — duas colunas ali espremeriam as tabelas. */
+  @media (max-width: 860px){
+    .config-layout{display:block}
+    .config-lateral{flex-direction:row;overflow-x:auto;gap:.3rem;
+      padding:.35rem;margin-bottom:1rem}
+    .config-lateral .config-titulo,.config-lateral .config-grupo,
+    .config-lateral a .apoio{display:none}
+    .config-lateral a{white-space:nowrap;border-left:0;flex:none}
+  }
   h1{font-size:1.4rem;margin:0 0 .3rem;letter-spacing:-.02em}
   h2{font-size:1.05rem;margin:1.8rem 0 .6rem;letter-spacing:-.01em}
   h3{font-size:.9rem;margin:1.2rem 0 .4rem;color:var(--suave);
@@ -263,10 +306,16 @@
     color:var(--texto)}
   input:focus,select:focus{outline:2px solid var(--acento);outline-offset:-1px}
 
-  .seletor-mes{display:flex;gap:.3rem;align-items:center}
-  .seletor-mes a{padding:.25rem .6rem;border-radius:6px;text-decoration:none;
-    font-size:.82rem;color:var(--suave)}
-  .seletor-mes a.ativo{background:var(--acento);color:#fff}
+  .seletor-mes{display:flex;gap:.2rem;align-items:center;margin:0}
+  .seletor-mes select{font:inherit;font-size:.84rem;font-weight:600;
+    padding:.28rem .5rem;border-radius:7px;border:1px solid var(--borda);
+    background:var(--papel);color:var(--texto);cursor:pointer;max-width:11rem}
+  .seletor-mes select:hover,.seletor-mes select:focus{border-color:var(--acento);outline:none}
+  .seletor-mes .passo-mes{display:inline-flex;align-items:center;justify-content:center;
+    width:1.7rem;height:1.7rem;border-radius:6px;text-decoration:none;
+    font-size:1.05rem;line-height:1;color:var(--suave)}
+  .seletor-mes a.passo-mes:hover{background:var(--acento-fraco);color:var(--acento)}
+  .seletor-mes .passo-mes.vazio{opacity:.25}
 
   .etapa{display:grid;grid-template-columns:1.5rem 11rem 1fr auto;gap:.7rem;
     align-items:start;padding:.6rem 0;border-bottom:1px solid var(--borda)}
@@ -442,7 +491,7 @@
 <header>
   <a class="marca" href="{{ '/trocar-senha' if trancado
                             else '/?competencia=' ~ competencia }}"
-     title="Automação Financeira — voltar para as contas do mês">
+     title="Automação Financeira — voltar para as contas fixas">
     {% if tem_logo | default(false) %}
       {# alt genérico de propósito: o arquivo da logo fica fora do git, mas o
          template vai junto — e o nome da empresa não precisa viajar nele. #}
@@ -455,7 +504,7 @@
     <span class="nome">Automação Financeira</span>
   </a>
   {#
-    A aba da página aberta fica acesa. 'Contas do mês' também acende quando
+    A aba da página aberta fica acesa. 'Contas Fixas' também acende quando
     você está dentro de uma conta (/conta/...), porque é de lá que se chega.
   #}
   {% set caminho = request.url.path %}
@@ -469,24 +518,40 @@
     atender.
   #}
   {% set telas_visiveis = telas_visiveis | default([
-      'contas', 'entrada', 'auditoria', 'faturas', 'pagantes',
+      'contas', 'auditoria', 'faturas', 'pagantes',
       'beneficiarios', 'parametros', 'diagnostico', 'usuarios']) %}
+  {# (endereço, rótulo, apoio, id da tela, grupo na lateral). A ordem aqui é a
+     da lateral: os grupos saem na ordem em que aparecem. #}
   {% set filhos_config = [
-      ('/configuracao', 'Faturas ativas', 'quais contas valem neste mês', 'faturas'),
-      ('/configuracao/pagantes', 'Pagantes', 'quem paga, com CNPJ', 'pagantes'),
-      ('/configuracao/beneficiarios', 'Beneficiários', 'quem recebe e dados bancários', 'beneficiarios'),
-      ('/configuracao/parametros', 'Parâmetros do sistema', 'caminhos, e-mail e travas', 'parametros'),
-      ('/configuracao/email', 'E-mail', 'sua assinatura e o seu texto padrão', 'email'),
-      ('/configuracao/manutencao', 'Manutenção', 'limpar a bancada do que já foi publicado', 'manutencao'),
-      ('/configuracao/usuarios', 'Usuários', 'quem entra no painel', 'usuarios'),
-      ('/configuracao/permissoes', 'Permissões', 'o que cada grupo enxerga', 'permissoes')
+      ('/configuracao', 'Faturas ativas', 'quais contas valem neste mês', 'faturas', 'Cadastros'),
+      ('/configuracao/pagantes', 'Pagantes', 'quem paga, com CNPJ', 'pagantes', 'Cadastros'),
+      ('/configuracao/beneficiarios', 'Beneficiários', 'quem recebe e dados bancários', 'beneficiarios', 'Cadastros'),
+      ('/configuracao/cartoes', 'Cartões', 'apelido ou 4 últimos números', 'cartoes', 'Cadastros'),
+      ('/configuracao/naturezas', 'Naturezas', 'natureza 1 e 2 da autorização', 'naturezas', 'Cadastros'),
+      ('/configuracao/parametros', 'Parâmetros do sistema', 'caminhos, e-mail e travas', 'parametros', 'Sistema'),
+      ('/configuracao/email', 'E-mail', 'sua assinatura e o seu texto padrão', 'email', 'Sistema'),
+      ('/configuracao/manutencao', 'Manutenção', 'limpar a bancada do que já foi publicado', 'manutencao', 'Sistema'),
+      ('/configuracao/usuarios', 'Usuários', 'quem entra no painel', 'usuarios', 'Acesso'),
+      ('/configuracao/permissoes', 'Permissões', 'o que cada grupo enxerga', 'permissoes', 'Acesso')
       ] | selectattr('3', 'in', telas_visiveis) | list %}
+  {% set em_config = caminho.startswith('/configuracao') %}
+  {# Servidor antigo não tem todas as telas: a lateral seria uma lista de
+     links que devolvem "Not Found". Sem ela, cada tela abre sozinha. #}
+  {% set com_lateral = em_config and filhos_config and not trancado
+                       and not painel_velho %}
   {% if not trancado %}
   <nav>
+    {# Nomes de 25/11/2026: "Contas do mês" virou Contas Fixas (as que se
+       repetem todo mês), "Lançamentos" virou Avulsos (compra sem vínculo com
+       o mês) e a Previsão saiu do grupo dos lançamentos para uma aba própria,
+       Métricas. Os endereços e os ids de permissão não mudaram — mudar
+       quebraria favorito e permissão já dada. #}
     {% for href, rotulo, tela in [
-        ('/', 'Contas do mês', 'contas'),
-        ('/entrada', 'Entrada manual', 'entrada'),
-        ('/auditoria', 'Auditoria', 'auditoria')] %}
+        ('/', 'Contas Fixas', 'contas'),
+        ('/lancamentos', 'Avulsos', 'lancamentos'),
+        ('/previsao', 'Métricas', 'previsao'),
+        ('/relatorio', 'Relatório', 'relatorio'),
+        ('/auditoria', 'Log', 'auditoria')] %}
       {% if tela in telas_visiveis %}
       {% set aceso = caminho == href
                      or (href != '/' and caminho.startswith(href))
@@ -497,33 +562,13 @@
       {% endif %}
     {% endfor %}
 
-    {# Configuração virou pasta: são seis telas, e enfileirar todas no topo
-       deixaria o menu maior que a tela. Grupo sem nenhuma delas não vê nem a
-       pasta — um menu que abre vazio é só um clique perdido. #}
-    {% set em_config = caminho.startswith('/configuracao') %}
+    {# Configuração abre uma página com as opções no menu lateral, a partir
+       da primeira que o grupo enxerga — /configuracao (Faturas ativas) pode
+       estar fechada para ele. Grupo sem nenhuma não vê nem o link. #}
     {% if filhos_config %}
-    {% if painel_velho %}
-      {# Servidor antigo não tem as telas novas: oferecer o menu seria
-         entregar seis links que devolvem "Not Found". #}
-      <a href="/configuracao?competencia={{ competencia }}"
-         class="{{ 'ativo' if em_config }}">Configuração</a>
-    {% else %}
-    <details class="menu-com-filhos" {{ 'open' if false }}>
-      <summary class="rotulo-menu {{ 'ativo' if em_config }}"
-               {% if em_config %}aria-current="page"{% endif %}>
-        Configuração <span class="seta">▾</span>
-      </summary>
-      <div class="submenu-flutuante">
-        {% for href, rotulo, apoio, tela in filhos_config %}
-          {# Comparação exata: /configuracao é prefixo de todas as outras. #}
-          <a href="{{ href }}?competencia={{ competencia }}"
-             class="{{ 'ativo' if caminho == href }}">
-            {{ rotulo }}<span class="apoio">{{ apoio }}</span>
-          </a>
-        {% endfor %}
-      </div>
-    </details>
-    {% endif %}
+      <a href="{{ '/configuracao' if painel_velho else filhos_config[0][0] }}?competencia={{ competencia }}"
+         class="{{ 'ativo' if em_config }}"
+         {% if em_config %}aria-current="page"{% endif %}>Configuração</a>
     {% endif %}
 
     {% if 'diagnostico' in telas_visiveis %}
@@ -536,12 +581,39 @@
   {% endif %}
   <div class="canto-direito">
     {% if not trancado %}
-    <div class="seletor-mes">
-      {% for c in competencias %}
-        <a href="{{ request.url.path }}?competencia={{ c }}"
-           class="{{ 'ativo' if c == competencia else '' }}">{{ c.nome_mes[:3] }}/{{ c.ano }}</a>
-      {% endfor %}
-    </div>
+    {#
+      Menu suspenso de meses, com setas para o anterior e o próximo.
+      É um <form method="get"> de verdade: a troca envia sozinha
+      (this.form.submit(), que não dispara o evento submit — e por isso não
+      acende a tela de "Processando…"), e o botão Ir fica para quem está sem
+      JavaScript. A seta some na ponta da lista em vez de levar a um mês
+      que o menu não oferece.
+    #}
+    {% set lista_meses = competencias | list %}
+    {% set pos_mes = lista_meses.index(competencia) if competencia in lista_meses else -1 %}
+    <form class="seletor-mes" method="get" action="{{ request.url.path }}" data-sem-carregar>
+      {% if pos_mes > 0 %}
+        <a class="passo-mes" href="{{ request.url.path }}?competencia={{ lista_meses[pos_mes - 1] }}"
+           title="Mês anterior: {{ lista_meses[pos_mes - 1].extenso }}"
+           aria-label="Mês anterior">‹</a>
+      {% else %}<span class="passo-mes vazio" aria-hidden="true">‹</span>{% endif %}
+      <select name="competencia" aria-label="Mês" onchange="this.form.submit()">
+        {% for ano, meses_do_ano in lista_meses | groupby('ano') %}
+        <optgroup label="{{ ano }}">
+          {% for c in meses_do_ano %}
+          <option value="{{ c }}" {{ 'selected' if c == competencia }}>
+            {{- c.nome_mes | capitalize }} {{ c.ano }}{{ ' · atual' if c == mes_corrente | default(none) }}</option>
+          {% endfor %}
+        </optgroup>
+        {% endfor %}
+      </select>
+      {% if 0 <= pos_mes < lista_meses | length - 1 %}
+        <a class="passo-mes" href="{{ request.url.path }}?competencia={{ lista_meses[pos_mes + 1] }}"
+           title="Próximo mês: {{ lista_meses[pos_mes + 1].extenso }}"
+           aria-label="Próximo mês">›</a>
+      {% else %}<span class="passo-mes vazio" aria-hidden="true">›</span>{% endif %}
+      <noscript><button type="submit">Ir</button></noscript>
+    </form>
     {% endif %}
     {% if trancado %}
       {# Sair continua à mão: sem isso, quem abriu a tela por engano ficaria
@@ -574,7 +646,7 @@
     </button>
   </div>
 </header>
-<main>
+<main class="{{ 'com-lateral' if com_lateral }}">
   {% if painel_velho %}
   <div class="aviso perigo">
     <strong>O painel precisa ser reiniciado.</strong>
@@ -603,7 +675,36 @@
     para <span class="mono">false</span> em <span class="mono">config/settings.yaml</span>.
   </div>
   {% endif %}
+  {#
+    Abrir e fechar o invólucro ficam em dois if separados porque o Jinja não
+    deixa declarar o mesmo bloco duas vezes. Fora da Configuração nada muda:
+    nenhum div a mais em volta do conteúdo das outras telas.
+  #}
+  {% if com_lateral %}
+  <div class="config-layout">
+    <nav class="config-lateral" aria-label="Opções de configuração">
+      <div class="config-titulo">Configuração</div>
+      {% for href, rotulo, apoio, tela, grupo in filhos_config %}
+        {% if loop.first or grupo != loop.previtem[4] %}
+          <div class="config-grupo">{{ grupo }}</div>
+        {% endif %}
+        {# /configuracao é prefixo de todas as outras: ela só acende exata. #}
+        {% set aceso = caminho == href
+                       or (href != '/configuracao' and caminho.startswith(href ~ '/')) %}
+        <a href="{{ href }}?competencia={{ competencia }}"
+           class="{{ 'ativo' if aceso }}"
+           {% if aceso %}aria-current="page"{% endif %}>
+          {{ rotulo }}<span class="apoio">{{ apoio }}</span>
+        </a>
+      {% endfor %}
+    </nav>
+    <div class="config-conteudo">
+  {% endif %}
   {% block conteudo %}{% endblock %}
+  {% if com_lateral %}
+    </div>
+  </div>
+  {% endif %}
 </main>
 
 <div id="carregando" role="status" aria-live="polite" aria-hidden="true">
@@ -640,6 +741,16 @@
     try { localStorage.setItem('af-tema', proximo); } catch (e) {}
     window.setTimeout(function () { raiz.classList.remove('trocando-tema'); }, 80);
   });
+})();
+
+/* Lateral da Configuração em tela estreita: vira faixa que rola para o lado,
+   e a opção aberta podia ficar escondida à direita (Permissões é a última).
+   Rola só a faixa — scrollIntoView mexeria na página inteira também. */
+(function () {
+  const faixa = document.querySelector('.config-lateral');
+  const aberta = faixa && faixa.querySelector('a.ativo');
+  if (!aberta || faixa.scrollWidth <= faixa.clientWidth) return;
+  faixa.scrollLeft = aberta.offsetLeft - (faixa.clientWidth - aberta.offsetWidth) / 2;
 })();
 
 /* Submenu do cabeçalho.
@@ -682,6 +793,7 @@
     publicacao: 'Copiando os arquivos para o OneDrive.',
     email: 'Falando com o Outlook para montar e despachar a mensagem.',
     checklist: 'Abrindo a planilha CONTAS E ACESSOS para marcar a linha.',
+    planilha_online: 'O Excel abre a planilha do SharePoint — costuma levar de 10 a 40 segundos.',
   };
 
   /* Depois deste tempo sem a página trocar, alguma coisa deu errado: o
@@ -741,6 +853,9 @@
       chave = 'coleta'; texto = 'Preparando a conta…';
     } else if (acao.includes('/reabrir')) {
       return;  // instantâneo, não vale piscar a tela
+    } else if (acao.includes('/relatorio/online')) {
+      chave = 'planilha_online';
+      texto = acao.includes('/gravar') ? 'Gravando na planilha online…' : 'Lendo a planilha online…';
     }
 
     mostrar(texto, chave);

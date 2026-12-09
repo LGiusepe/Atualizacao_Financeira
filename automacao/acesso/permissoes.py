@@ -64,12 +64,22 @@ class Tela:
 #: permissões — e, enquanto nenhum grupo a marcar, ela fica só para o
 #: administrador.
 TELAS: tuple[Tela, ...] = (
-    Tela("contas", "Contas do mês", "a lista do mês e cada conta por dentro",
+    Tela("contas", "Contas Fixas", "a lista do mês e cada conta por dentro",
          ("/", "/conta", "/recarregar")),
-    Tela("entrada", "Entrada manual", "subir fatura que não chegou por e-mail",
-         ("/entrada",)),
-    Tela("auditoria", "Auditoria", "o histórico do que a automação fez",
+    Tela("auditoria", "Log", "o histórico do que a automação fez",
          ("/auditoria",)),
+    Tela("previsao", "Métricas",
+         "a previsão orçamentária: recorrentes, não recorrentes e reservas, mês a mês", ("/previsao",)),
+    Tela("lancamentos", "Avulsos",
+         "compras sem vínculo com o mês, parcelas de cartão e reservas", ("/lancamentos",)),
+    Tela("relatorio", "Relatório",
+         "a previsão em tabela, com a parcela de cada pagamento, para baixar em Excel",
+         ("/relatorio",)),
+    # Tela à parte porque escreve numa planilha de fora do painel, coautorada
+    # pelo financeiro: quem vê o relatório não precisa poder gravar nela.
+    Tela("planilha_online", "Relatório › Planilha online",
+         "atualizar a planilha online do financeiro com os valores do relatório",
+         ("/relatorio/online",)),
     Tela("faturas", "Configuração › Faturas ativas",
          "quais contas valem neste mês",
          ("/configuracao", "/configuracao/ativas", "/configuracao/copiar",
@@ -80,6 +90,10 @@ TELAS: tuple[Tela, ...] = (
          "quem recebe e dados bancários", ("/configuracao/beneficiarios",)),
     Tela("parametros", "Configuração › Parâmetros do sistema",
          "caminhos, e-mail e travas", ("/configuracao/parametros",)),
+    Tela("cartoes", "Configuração › Cartões",
+         "apelido ou 4 últimos números", ("/configuracao/cartoes",)),
+    Tela("naturezas", "Configuração › Naturezas",
+         "natureza 1 e 2 da autorização (F29 e H29)", ("/configuracao/naturezas",)),
     Tela("email", "Configuração › E-mail",
          "sua assinatura e o seu texto padrão", ("/configuracao/email",)),
     Tela("manutencao", "Configuração › Manutenção",
@@ -147,7 +161,7 @@ def normalizar(nome: str) -> str:
 GRUPOS_PADRAO: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (GRUPO_ADMIN, "Administrador", ()),
     ("operador", "Operador",
-     ("contas", "entrada", "auditoria", "faturas", "pagantes",
+     ("contas", "auditoria", "faturas", "pagantes",
       "beneficiarios", "email", "diagnostico")),
     ("consulta", "Consulta", ("contas", "auditoria")),
 )

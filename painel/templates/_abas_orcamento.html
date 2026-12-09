@@ -1,0 +1,26 @@
+{# Abas que ligam as telas do orçamento. `aba` diz qual está acesa. #}
+<style>
+  .abas-orc{display:flex;gap:.3rem;border-bottom:1px solid var(--borda);margin:0 0 1.1rem;
+    flex-wrap:wrap}
+  .abas-orc a{padding:.45rem .85rem;text-decoration:none;color:var(--suave);font-size:.88rem;
+    border:1px solid transparent;border-bottom:0;border-radius:7px 7px 0 0;margin-bottom:-1px}
+  .abas-orc a.ativo{color:var(--texto);background:var(--papel);border-color:var(--borda);
+    font-weight:600}
+  .abas-orc a:hover{color:var(--acento)}
+  .riscado td{color:var(--suave)}
+  .riscado .descricao{text-decoration:line-through}
+</style>
+<nav class="abas-orc" aria-label="Avulsos">
+  {# A Previsão saiu daqui em 25/11/2026: virou a aba Métricas, no menu
+     principal. Ficam as duas telas das compras sem vínculo com o mês. #}
+  {% if 'lancamentos' in telas_visiveis %}
+  <a href="/lancamentos?competencia={{ competencia }}" class="{{ 'ativo' if aba == 'lancamentos' }}">Avulsos</a>
+  <a href="/lancamentos/reservas?competencia={{ competencia }}" class="{{ 'ativo' if aba == 'reservas' }}">Reservas</a>
+  {% endif %}
+  {# Cartões não é aba daqui: mora em Configuração, que tem o próprio menu
+     lateral. Uma aba que leva para fora do grupo de abas desorienta. #}
+</nav>
+{% if erro | default('') %}<div class="aviso perigo">{{ erro }}</div>{% endif %}
+{% if guardado | default('') %}
+  <div class="aviso"><span style="color:var(--ok);font-weight:600">✓ {{ guardado }}</span></div>
+{% endif %}

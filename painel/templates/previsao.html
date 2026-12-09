@@ -1,0 +1,182 @@
+{% extends "base.html" %}
+{% block titulo %}Métricas · previsão orçamentária{% endblock %}
+
+{% block conteudo %}
+<style>
+  .resumo-prev{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.9rem;
+    margin-bottom:1rem}
+  .resumo-prev .caixa{padding:.65rem .8rem;border-radius:8px;background:var(--papel);
+    border:1px solid var(--borda)}
+  .resumo-prev .rotulo{display:block;font-size:.72rem;text-transform:uppercase;
+    letter-spacing:.04em;color:var(--suave);font-weight:600}
+  .resumo-prev .cifra{display:block;margin-top:.15rem;font-size:1.25rem;font-weight:650;
+    font-variant-numeric:tabular-nums}
+
+  .legenda{display:flex;gap:1rem;flex-wrap:wrap;font-size:.8rem;color:var(--suave);margin:.2rem 0 .7rem}
+  .legenda i{display:inline-block;width:.75rem;height:.75rem;border-radius:2px;
+    vertical-align:-1px;margin-right:.3rem}
+  .cor-rec{background:var(--acento)}
+  .cor-nrec{background:var(--atencao)}
+  .cor-res{background:var(--ok)}
+
+  /* Uma linha por mês; o detalhe abre embaixo dela. Grade em vez de tabela
+     porque <details> não pode morar dentro de <table>. */
+  .mes-prev{border-bottom:1px solid var(--borda)}
+  .mes-prev:last-child{border-bottom:0}
+  .mes-prev>summary{list-style:none;cursor:pointer;display:grid;
+    grid-template-columns:8rem repeat(4,minmax(6.5rem,1fr)) minmax(7rem,1.2fr) minmax(6rem,1.3fr);
+    gap:.6rem;align-items:center;padding:.55rem .3rem;font-size:.88rem}
+  .mes-prev>summary::-webkit-details-marker{display:none}
+  .mes-prev>summary:hover{background:var(--acento-fraco)}
+  .mes-prev[open]>summary{background:var(--acento-fraco);font-weight:600}
+  .cabeca-grade{display:grid;
+    grid-template-columns:8rem repeat(4,minmax(6.5rem,1fr)) minmax(7rem,1.2fr) minmax(6rem,1.3fr);
+    gap:.6rem;padding:.4rem .3rem;border-bottom:1px solid var(--borda);font-size:.72rem;
+    text-transform:uppercase;letter-spacing:.04em;color:var(--suave);font-weight:600}
+  .num{text-align:right;font-variant-numeric:tabular-nums}
+  .apagado{color:var(--suave)}
+  .barra{display:flex;height:10px;border-radius:3px;overflow:hidden;background:var(--pendente-fraco)}
+  .barra i{display:block;height:100%}
+  .detalhe{padding:.4rem .3rem 1.1rem}
+  .detalhe h3{margin:.9rem 0 .35rem}
+  .detalhe table{font-size:.84rem}
+  @media (max-width:860px){
+    .mes-prev>summary,.cabeca-grade{grid-template-columns:6.5rem 1fr 1fr}
+    .so-largo{display:none}
+  }
+</style>
+
+<h1>Métricas</h1>
+<p class="sub">
+  Previsão orçamentária de
+  {% if meses == 1 %}{{ grade[0].competencia.extenso }}{% else %}{{ grade[0].competencia.extenso }} a {{ grade[-1].competencia.extenso }}{% endif %}: contas
+  recorrentes, lançamentos não recorrentes e aportes de reserva.
+  Mês sem fatura lida usa o último valor pago, ou o do cadastro — marcado como previsto.
+</p>
+{# Aba própria desde 25/11/2026: não mostra mais as abas dos lançamentos. #}
+
+{# "Este mês" é o mês escolhido no cabeçalho. Quando ele não é o mês
+   corrente, o botão diz qual é — "Este mês" em cima de dezembro enganaria. #}
+<div class="campos" style="margin-bottom:1rem">
+  {% for n in (1, 6, 12, 24) %}
+    <a class="botao" href="/previsao?competencia={{ competencia }}&meses={{ n }}"
+       {% if n == meses %}style="border-color:var(--acento);color:var(--acento)" aria-current="true"{% endif %}>
+      {%- if n == 1 -%}{{ 'Este mês' if e_mes_atual else 'Só ' ~ competencia.nome_mes ~ '/' ~ competencia.ano }}
+      {%- else -%}{{ n }} meses{%- endif -%}</a>
+  {% endfor %}
+</div>
+
+{% if meses == 1 %}
+{% set m = grade[0] %}
+<div class="resumo-prev">
+  <div class="caixa"><span class="rotulo">Total do mês</span>
+    <span class="cifra">{{ (m.total / 100) | moeda }}</span></div>
+  <div class="caixa"><span class="rotulo">Recorrentes</span>
+    <span class="cifra">{{ (m.total_recorrentes / 100) | moeda }}</span>
+    {% if m.recorrentes_previstos %}<span class="apagado" style="font-size:.78rem">{{ (m.recorrentes_previstos / 100) | moeda }} é previsto</span>{% endif %}</div>
+  <div class="caixa"><span class="rotulo">Não recorrentes</span>
+    <span class="cifra">{{ ((m.total_nao_recorrentes - m.coberto_por_reserva) / 100) | moeda }}</span>
+    {% if m.coberto_por_reserva %}<span class="apagado" style="font-size:.78rem">fora {{ (m.coberto_por_reserva / 100) | moeda }} que a reserva cobre</span>{% endif %}</div>
+  <div class="caixa"><span class="rotulo">Aportes de reserva</span>
+    <span class="cifra">{{ (m.total_aportes / 100) | moeda }}</span></div>
+</div>
+{% else %}
+<div class="resumo-prev">
+  <div class="caixa"><span class="rotulo">Total no período</span>
+    <span class="cifra">{{ (total_periodo / 100) | moeda }}</span></div>
+  <div class="caixa"><span class="rotulo">Média por mês</span>
+    <span class="cifra">{{ (total_periodo / grade | length / 100) | moeda }}</span></div>
+  <div class="caixa"><span class="rotulo">Mês mais pesado</span>
+    {% set pico = grade | sort(attribute='total') | last %}
+    <span class="cifra">{{ (pico.total / 100) | moeda }}</span>
+    <span class="apagado" style="font-size:.78rem">{{ pico.competencia.extenso }}</span></div>
+  <div class="caixa"><span class="rotulo">Não recorrentes no período</span>
+    <span class="cifra">{{ ((grade | sum(attribute='total_nao_recorrentes')) / 100) | moeda }}</span></div>
+</div>
+{% endif %}
+
+<div class="legenda">
+  <span><i class="cor-rec"></i>recorrentes</span>
+  <span><i class="cor-nrec"></i>não recorrentes (fora o que a reserva cobre)</span>
+  <span><i class="cor-res"></i>aportes de reserva</span>
+</div>
+
+<div class="cartao" style="padding-top:.4rem">
+  <div class="cabeca-grade">
+    <span>Mês</span><span class="num">Recorrentes</span>
+    <span class="num so-largo">Não recorrentes</span><span class="num so-largo">Coberto p/ reserva</span>
+    <span class="num so-largo">Aportes</span><span class="num">Total</span><span class="so-largo"></span>
+  </div>
+  {% for m in grade %}
+  {% set liquido_nrec = m.total_nao_recorrentes - m.coberto_por_reserva %}
+  <details class="mes-prev" {{ 'open' if meses == 1 or aberto == (m.competencia | string) }}>
+    <summary>
+      <span>{{ m.competencia.extenso }}</span>
+      <span class="num" title="{% if m.recorrentes_previstos %}{{ (m.recorrentes_previstos / 100) | moeda }} é previsto{% endif %}">
+        {{ (m.total_recorrentes / 100) | moeda }}
+        {% if m.recorrentes_previstos %}<span class="apagado">*</span>{% endif %}</span>
+      <span class="num so-largo">{{ (m.total_nao_recorrentes / 100) | moeda if m.total_nao_recorrentes else '—' }}</span>
+      <span class="num so-largo apagado">{{ ('− ' ~ ((m.coberto_por_reserva / 100) | moeda)) if m.coberto_por_reserva else '—' }}</span>
+      <span class="num so-largo">{{ (m.total_aportes / 100) | moeda if m.total_aportes else '—' }}</span>
+      <span class="num"><strong>{{ (m.total / 100) | moeda }}</strong></span>
+      <span class="barra so-largo" aria-hidden="true">
+        <i class="cor-rec" style="width:{{ m.total_recorrentes * 100 / maior }}%"></i>
+        <i class="cor-nrec" style="width:{{ liquido_nrec * 100 / maior }}%"></i>
+        <i class="cor-res" style="width:{{ m.total_aportes * 100 / maior }}%"></i>
+      </span>
+    </summary>
+    <div class="detalhe">
+      <h3>Recorrentes ({{ m.recorrentes | length }})</h3>
+      {% if m.recorrentes_sem_valor %}
+        <div class="aviso alerta" style="margin:.3rem 0 .5rem">{{ m.recorrentes_sem_valor }} conta(s) sem valor nenhum (nem fatura, nem histórico, nem cadastro) — fora da soma.</div>
+      {% endif %}
+      <div class="rolagem"><table>
+        <tbody>
+        {% for i in m.recorrentes %}
+          <tr>
+            <td><a href="/conta/{{ i.conta.id }}?competencia={{ m.competencia }}">{{ i.conta.rotulo }}</a></td>
+            <td>{% if i.situacao == 'pago' %}<span class="pastilha ok">concluída</span>
+                {% elif i.situacao == 'lido' %}<span class="pastilha pendente">fatura lida</span>
+                {% else %}<span class="apagado" style="font-size:.78rem">previsto{% if i.origem %} · pago em {{ i.origem.extenso }}{% elif i.valor_centavos is not none %} · do cadastro{% endif %}</span>{% endif %}</td>
+            <td class="num {{ 'apagado' if i.situacao == 'previsto' }}">{{ (i.valor_centavos / 100) | moeda if i.valor_centavos is not none else '—' }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+
+      <h3>Não recorrentes ({{ m.nao_recorrentes | length }})</h3>
+      {% if not m.nao_recorrentes %}<p class="apagado" style="margin:.2rem 0;font-size:.85rem">Nenhuma parcela neste mês.</p>
+      {% else %}
+      <div class="rolagem"><table>
+        <tbody>
+        {% for i in m.nao_recorrentes %}
+          <tr>
+            <td><a href="/lancamentos/{{ i.lancamento.id }}?competencia={{ m.competencia }}">{{ i.lancamento.descricao }}</a></td>
+            <td>{{ i.lancamento.beneficiario or '—' }}</td>
+            <td>{{ i.lancamento.forma_rotulo }} · {{ i.parcela.rotulo }}</td>
+            <td class="num">{{ i.parcela.valor | moeda }}</td>
+            <td class="apagado" style="font-size:.78rem">{% if i.coberto_centavos %}reserva cobre {{ (i.coberto_centavos / 100) | moeda }}{% if i.excedente_centavos %}; {{ (i.excedente_centavos / 100) | moeda }} passa do saldo{% endif %}{% endif %}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      {% endif %}
+
+      {% if m.reservas %}
+      <h3>Reservas</h3>
+      <div class="rolagem"><table>
+        <tbody>
+        {% for i in m.reservas %}
+          <tr><td>{{ i.reserva.descricao }}</td>
+            <td class="num">{{ ('aporte ' ~ ((i.aporte_centavos / 100) | moeda)) if i.aporte_centavos else 'sem aporte' }}</td>
+            <td class="num apagado">saldo no fim do mês {{ (i.saldo_centavos / 100) | moeda }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      {% endif %}
+    </div>
+  </details>
+  {% endfor %}
+</div>
+<p class="apagado" style="font-size:.78rem">* parte do valor é previsto (último pago ou cadastro), não fatura lida. Passe o mouse para ver quanto.</p>
+{% endblock %}

@@ -45,7 +45,7 @@
     Ficam <strong>{{ regras.meses_de_trabalho }}</strong> competência(s) em
     <span class="mono">trabalho/</span> e <strong>{{ regras.dias_de_backup }}</strong>
     dias de backup (os 3 mais recentes nunca saem).
-    A entrada é recolhida ao concluir as oito etapas:
+    A entrada é recolhida ao concluir todas as etapas:
     <strong>{{ 'sim' if regras.limpar_entrada_ao_concluir else 'não' }}</strong>.
     Varredura automática no primeiro acesso do mês:
     <strong>{{ 'sim' if regras.limpeza_mensal else 'não' }}</strong>.
@@ -70,7 +70,7 @@
   </h3>
   <p style="margin:.2rem 0 .8rem;font-size:.85rem;color:var(--suave)">
     Cada linha foi conferida byte a byte (SHA-256) contra a pasta de destino,
-    ou pertence a um mês que fechou as oito etapas.
+    ou pertence a um mês que fechou todas as etapas.
   </p>
   <table>
     <thead><tr><th>Pasta</th><th>Arquivo</th><th>Tamanho</th><th>Por quê</th></tr></thead>

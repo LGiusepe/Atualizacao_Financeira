@@ -32,10 +32,19 @@ from fastapi.templating import Jinja2Templates
 
 from automacao import configurar_log
 from automacao.nucleo import estado
+from automacao.orcamento import lancamentos as orc
+from automacao.orcamento import previsao as previsao_orc
+from automacao.orcamento import relatorio as relatorio_orc
+from automacao.orcamento import naturezas as naturezas_orc
+from automacao.orcamento import planilha_online
+# Importar `processo` é o que registra a conta avulsa (`nr-<n>`) no
+# `conta_por_id` — sem isto, a tela da conta não acharia o lançamento.
+from automacao.orcamento import processo as processo_nr
 import yaml
 
 from automacao.nucleo.config import (
     DIR_CONFIG,
+    beneficiario_por_cnpj,
     beneficiario_por_nome,
     beneficiarios,
     pagante_por_nome,
@@ -48,6 +57,7 @@ from automacao.nucleo.config import (
     ambiente,
     conta_por_id,
     contas,
+    etapas_ativas,
     recarregar,
 )
 from automacao.nucleo.modelos import (
@@ -55,6 +65,7 @@ from automacao.nucleo.modelos import (
     Competencia,
     cnpj_confere,
     formatar_cnpj,
+    so_digitos,
     FORMAS_PAGAMENTO,
     MEIOS_PAGAMENTO,
     Pagante,
@@ -67,7 +78,6 @@ from automacao.nucleo.modelos import (
 )
 from automacao.orquestrador import (
     ETAPAS_SENSIVEIS,
-    ORDEM_PADRAO,
     executar,
     executar_etapa,
     montar_contexto,
@@ -108,6 +118,10 @@ def codigo_mudou_no_disco() -> bool:
             continue
     return False
 app = FastAPI(title="Automação Financeira", docs_url=None, redoc_url=None)
+# A pasta `static` só guarda as logos, que ficam fora do git — num clone novo
+# ela não existe, e o StaticFiles aborta a importação ("Directory ... does not
+# exist"): o painel não subia, sem tela nenhuma. Sem logo ele funciona.
+(AQUI / "static").mkdir(exist_ok=True)
 app.mount("/static", StaticFiles(directory=AQUI / "static"), name="static")
 
 #: Nome do cookie de sessão e por onde se entra sem estar logado.
@@ -401,7 +415,6 @@ EXPLICACAO_ETAPA = {
 
 templates.env.globals.update(
     DIAS_DE_ALERTA=DIAS_DE_ALERTA,
-    ETAPAS=list(ORDEM_PADRAO),
     ETAPAS_SENSIVEIS=ETAPAS_SENSIVEIS,
     CORES_SITUACAO=CORES_SITUACAO,
     EXPLICACAO_ETAPA=EXPLICACAO_ETAPA,
@@ -455,7 +468,7 @@ def pagina_de_erro(request: Request, exc: Exception) -> HTMLResponse:
 </style></head><body><div class="caixa">
 <h1>Não deu para abrir esta tela</h1>
 {motivo}
-<p style="margin:0"><a href="/">← Voltar para Contas do mês</a></p>
+<p style="margin:0"><a href="/">← Voltar para Contas Fixas</a></p>
 <div class="tecnico">Em <code>{_escapar(request.url.path)}</code>
 <pre>{_escapar(type(exc).__name__)}: {_escapar(str(exc))[:600]}</pre></div>
 </div></body></html>"""
@@ -494,6 +507,9 @@ def contexto_base(request: Request, competencia: Competencia) -> dict:
         "request": request,
         "competencia": competencia,
         "competencias": _competencias_vizinhas(competencia),
+        # O menu de meses marca qual é o de hoje: com 25 meses na lista, é o
+        # ponto de referência que se perde primeiro.
+        "mes_corrente": Competencia.atual(),
         "simulando": amb.simulando,
         "ambiente": amb,
         "agora": datetime.now(),
@@ -501,6 +517,9 @@ def contexto_base(request: Request, competencia: Competencia) -> dict:
         # que acabou de ser salvo na Configuração, sem reiniciar o painel.
         "PAGANTES": pagantes(),
         "BENEFICIARIOS": beneficiarios(),
+        # Idem: desligar a etapa 8 no settings.yaml e clicar em Recarregar
+        # já tira a etapa da tela inicial.
+        "ETAPAS": etapas_ativas(amb),
         "codigo_desatualizado": codigo_mudou_no_disco(),
         # Quem está logado: o cabeçalho mostra, e o menu de Usuários só
         # aparece para administrador.
@@ -527,18 +546,28 @@ def _envia_email(amb) -> bool:
     return email_outlook.deve_enviar(amb)
 
 
+#: Quantos meses o menu suspenso do topo oferece para trás e para a frente
+#: do mês corrente. Doze para a frente acompanha a Previsão, que olha um ano.
+MESES_NO_SELETOR_ANTES = 12
+MESES_NO_SELETOR_DEPOIS = 12
+
+
 def _competencias_vizinhas(atual: Competencia) -> list[Competencia]:
     """
-    Os meses oferecidos no seletor do topo.
+    Os meses oferecidos no menu suspenso do topo.
+
+    Eram quatro botões (dois antes, o atual e o próximo) — pouco para a
+    Previsão e o Relatório, que olham meses à frente. Virou menu suspenso em
+    25/11/2026, com um ano para cada lado.
 
     Corta tudo antes de `competencia_inicial` (settings.yaml): antes desse
     marco o processo era feito à mão, e mês vazio no painel dá a impressão
     falsa de trabalho pendente. O mês que está aberto entra sempre, mesmo
-    fora da faixa — quem chegou por link não pode ficar sem o próprio mês na
-    barra.
+    fora da faixa — quem chegou por link não pode ficar sem o próprio mês no
+    menu.
     """
     base = Competencia.atual()
-    lista = [base.anterior().anterior(), base.anterior(), base, base.proxima()]
+    lista = [base.somar(i) for i in range(-MESES_NO_SELETOR_ANTES, MESES_NO_SELETOR_DEPOIS + 1)]
 
     piso = _competencia_inicial()
     if piso is not None:
@@ -613,8 +642,34 @@ def _resumo_financeiro(linhas: list[dict]) -> dict:
     }
 
 
+#: O último mês corrente já conferido por `_fixar_mes_corrente` — evita uma
+#: ida ao banco a cada abertura da lista quando o mês já está fixo.
+_MES_CORRENTE_CONFERIDO: str | None = None
+
+
+def _fixar_mes_corrente() -> None:
+    """
+    No primeiro acesso de um mês novo, grava nele as contas do mês anterior.
+
+    Vale só para o mês de HOJE, qualquer que seja o mês aberto na tela: abrir
+    um mês futuro não o congela (ele segue acompanhando o atual), e um mês
+    passado já teve a sua vez. Falha aqui não pode derrubar a lista — a
+    herança calculada continua valendo.
+    """
+    global _MES_CORRENTE_CONFERIDO
+    atual = Competencia.atual()
+    if _MES_CORRENTE_CONFERIDO == str(atual):
+        return
+    try:
+        estado.fixar_mes_herdado(atual)
+        _MES_CORRENTE_CONFERIDO = str(atual)
+    except Exception:  # noqa: BLE001 — a tela abre de qualquer jeito
+        log.exception("não consegui fixar as contas de %s", atual)
+
+
 @app.get("/", response_class=HTMLResponse)
 def inicio(request: Request):
+    _fixar_mes_corrente()
     competencia = competencia_de(request)
 
     try:
@@ -633,6 +688,7 @@ def inicio(request: Request):
     historico = estado.valores_anteriores(competencia)
     hoje = date.today()
     linhas = []
+    ordem = etapas_ativas()
     for conta in todas:
         proc = processamentos.get(conta.id) or estado.carregar(conta.id, competencia)
 
@@ -682,12 +738,12 @@ def inicio(request: Request):
                 "vencimento": vencimento,
                 "dias_para_vencer": (vencimento - hoje).days if vencimento else None,
                 "vencimento_estimado": proc.vencimento is None and vencimento is not None,
-                "situacoes": {e: proc.situacao_de(e) for e in ORDEM_PADRAO},
+                "situacoes": {e: proc.situacao_de(e) for e in ordem},
                 "concluido": proc.concluido,
                 "tem_erro": proc.tem_erro,
                 "progresso": sum(
                     1
-                    for e in ORDEM_PADRAO
+                    for e in ordem
                     if proc.situacao_de(e) in (Situacao.OK, Situacao.ATENCAO, Situacao.PULADO)
                 ),
             }
@@ -733,8 +789,19 @@ def inicio(request: Request):
             "proximas": proximas,
             "resumo": _resumo_financeiro(linhas),
             "hoje": hoje,
+            # Formulário de conta nova na própria lista (pedido de
+            # 25/11/2026). Só monta para quem pode gravar no registro.
+            **(_opcoes_conta_nova()
+               if "faturas" in contexto_base_telas(request) else {}),
         },
     )
+
+
+def contexto_base_telas(request: Request) -> set[str]:
+    """As telas que o usuário logado enxerga — o mesmo filtro do menu."""
+    from automacao.acesso import permissoes
+
+    return {t.id for t in permissoes.telas_de(getattr(request.state, "usuario", None))}
 
 
 CONCLUIDAS = (Situacao.OK, Situacao.ATENCAO, Situacao.PULADO)
@@ -749,7 +816,7 @@ def montar_trilha(proc) -> list[dict]:
     """
     trilha: list[dict] = []
     anteriores_ok = True
-    for indice, etapa in enumerate(ORDEM_PADRAO, start=1):
+    for indice, etapa in enumerate(etapas_ativas(), start=1):
         resultado = proc.resultados.get(etapa)
         situacao = resultado.situacao if resultado else Situacao.PENDENTE
         concluida = situacao in CONCLUIDAS
@@ -808,6 +875,9 @@ def sugerir_dados_da_autorizacao(conta, competencia: Competencia) -> dict:
         "beneficiario_dados": None,
         "meio_pgto": None,
         "forma_pgto": None,
+        "centro_custo": None,
+        "natureza": None,
+        "natureza_padrao": (None, None),
     }
     try:
         ctx = montar_contexto(conta, competencia)
@@ -866,6 +936,10 @@ def sugerir_dados_da_autorizacao(conta, competencia: Competencia) -> dict:
         "beneficiario_dados": beneficiario_por_nome(ctx.beneficiario),
         "meio_pgto": ctx.meio_pgto,
         "forma_pgto": ctx.forma_pgto,
+        "centro_custo": ctx.centro_custo,
+        "natureza": ctx.natureza,
+        # A da conta, para a tela dizer se a do mês é diferente dela.
+        "natureza_padrao": (conta.autorizacao.centro_custo, conta.autorizacao.natureza),
         "valor": ctx.valor,
         "valor_origem": origem(
             proc.valor,
@@ -919,9 +993,7 @@ def previa_do_email(conta, competencia: Competencia, etapa: Etapa, usuario=None)
             valor=ctx.valor,
             vencimento=ctx.vencimento,
             ambiente_=ctx.ambiente,
-            assinatura=mod_usuarios.assinatura_de(
-                usuario, email_outlook.empresa_da_assinatura(ctx.ambiente)
-            ),
+            assinatura=email_outlook.assinatura_de(usuario, ctx.ambiente),
             corpo_pessoal=mod_usuarios.corpo_de(usuario),
         )
     except Exception as exc:  # a tela não pode cair por causa da prévia
@@ -933,6 +1005,19 @@ def previa_do_email(conta, competencia: Competencia, etapa: Etapa, usuario=None)
 def detalhe(request: Request, conta_id: str):
     competencia = competencia_de(request)
     conta = buscar_conta(conta_id)
+
+    # A compra não recorrente tem um mês só, o do processo. Trocar o mês no
+    # cabeçalho abriria um processo vazio de outro mês — e um envio de
+    # documento ali iria para a pasta errada. Volta para o mês certo.
+    if conta.nao_recorrente:
+        lanc = orc.obter_lancamento(processo_nr.lancamento_da_conta(conta.id) or 0)
+        if lanc and lanc.processo_competencia and lanc.processo_competencia != competencia:
+            resto = request.url.query.replace(f"competencia={competencia}", "")
+            return RedirectResponse(
+                f"/conta/{conta.id}?competencia={lanc.processo_competencia}"
+                + (f"&{resto.lstrip('&')}" if resto.strip("&") else ""),
+                status_code=303,
+            )
     proc = estado.carregar(conta_id, competencia)
     amb = ambiente()
 
@@ -987,6 +1072,10 @@ def detalhe(request: Request, conta_id: str):
             "pasta_trabalho": amb.pasta_trabalho(conta_id, competencia),
             "nome_base": conta.nome_base_arquivo(competencia),
             "tipos": list(TipoDocumento),
+            # Só na etapa 3: a lista calculada abre o modelo da autorização
+            # na primeira vez, e as outras etapas não precisam dela.
+            "NATUREZAS": (naturezas_orc.opcoes()
+                          if foco["etapa"] == Etapa.AUTORIZACAO else {}),
         },
     )
 
@@ -1270,6 +1359,9 @@ def rodar_etapa(
     beneficiario: str = Form(""),
     meio_pgto: str = Form(""),
     forma_pgto: str = Form(""),
+    natureza1: str = Form(""),
+    natureza2: str = Form(""),
+    natureza_padrao: str = Form(""),
     editou_email: str = Form(""),
     email_para: str = Form(""),
     email_copia: str = Form(""),
@@ -1299,9 +1391,7 @@ def rodar_etapa(
     from automacao.acesso import usuarios as mod_usuarios
 
     quem = getattr(request.state, "usuario", None)
-    assinatura = mod_usuarios.assinatura_de(
-        quem, email_outlook.empresa_da_assinatura(ambiente())
-    )
+    assinatura = email_outlook.assinatura_de(quem, ambiente())
 
     ctx = montar_contexto(
         conta_id,
@@ -1315,6 +1405,8 @@ def rodar_etapa(
         beneficiario=beneficiario.strip() or None,
         meio_pgto=meio_pgto.strip() or None,
         forma_pgto=forma_pgto.strip() or None,
+        centro_custo=naturezas_orc.limpar(natureza1) or None,
+        natureza=naturezas_orc.limpar(natureza2) or None,
         email_para=email_para.strip() if do_painel else None,
         email_copia=email_copia.strip() if do_painel else None,
         email_assunto=email_assunto.strip() if do_painel else None,
@@ -1323,7 +1415,47 @@ def rodar_etapa(
         email_corpo_pessoal=mod_usuarios.corpo_de(quem),
     )
     executar_etapa(ctx, alvo)
+    if alvo == Etapa.AUTORIZACAO and ctx.centro_custo_manual and ctx.natureza_manual:
+        _guardar_natureza_escolhida(ctx.conta, ctx.centro_custo_manual, ctx.natureza_manual,
+                                    como_padrao=natureza_padrao == "sim")
     return _voltar(conta_id, comp, alvo)
+
+
+def _guardar_natureza_escolhida(conta, natureza1: str, natureza2: str, *,
+                                como_padrao: bool) -> None:
+    """
+    Onde a natureza escolhida na etapa 3 fica para depois.
+
+    Compra avulsa: no lançamento, que é de onde o relatório lê a compra.
+    Conta fixa: no registro, só com a caixa "usar nos próximos meses"
+    marcada — natureza de conta fixa quase nunca muda de um mês para o
+    outro, e sem guardar ela voltaria à antiga no mês seguinte. Com a caixa
+    desmarcada, a escolha vale só para este mês (fica no processamento).
+    """
+    if conta.nao_recorrente:
+        numero = processo_nr.lancamento_da_conta(conta.id)
+        if numero is not None:
+            orc.gravar_natureza(numero, natureza1, natureza2)
+        return
+    if not como_padrao:
+        return
+    atual = (conta.autorizacao.centro_custo, conta.autorizacao.natureza)
+    if atual == (natureza1, natureza2):
+        return
+    caminho = DIR_CONFIG / "fornecedores.yaml"
+    doc = yaml.safe_load(caminho.read_text(encoding="utf-8"))
+    for bruto in doc.get("contas") or []:
+        if bruto.get("id") == conta.id:
+            bloco = bruto.setdefault("autorizacao", {})
+            bloco["centro_custo"], bloco["natureza"] = natureza1, natureza2
+            break
+    else:
+        return
+    with caminho.open("w", encoding="utf-8") as fh:
+        yaml.safe_dump(doc, fh, allow_unicode=True, sort_keys=False, width=4096)
+    recarregar()
+    log.info("configuração: %s: natureza %s / %s → %s / %s (escolhida na etapa 3)",
+             conta.id, atual[0] or "—", atual[1] or "—", natureza1, natureza2)
 
 
 @app.post("/conta/{conta_id}/beneficiario-novo")
@@ -1561,46 +1693,13 @@ def _para_data(bruto: str) -> date | None:
 
 
 # --------------------------------------------------------------------------- #
-# Entrada manual, auditoria e diagnóstico
+# Auditoria e diagnóstico
 # --------------------------------------------------------------------------- #
-
-
-@app.get("/entrada", response_class=HTMLResponse)
-def entrada(request: Request):
-    competencia = competencia_de(request)
-    amb = ambiente()
-
-    documentos = []
-    erro = ""
-    try:
-        from automacao.coleta import manual
-
-        documentos = manual.varrer_entrada()
-    except Exception as exc:
-        erro = f"{type(exc).__name__}: {exc}"
-
-    sugestoes = {}
-    if documentos:
-        try:
-            from automacao.coleta import manual
-
-            ativas = [c for c in contas() if c.ativo]
-            for doc in documentos:
-                sugestoes[str(doc.caminho)] = manual.sugerir_conta(doc, ativas)[:3]
-        except Exception as exc:
-            log.warning("sugestão de conta indisponível: %s", exc)
-
-    return templates.TemplateResponse(
-        request,
-        "entrada.html",
-        {
-            **contexto_base(request, competencia),
-            "documentos": documentos,
-            "sugestoes": sugestoes,
-            "pasta_entrada": amb.caminhos.entrada,
-            "erro": erro,
-        },
-    )
+#
+# A aba "Entrada manual" (/entrada) saiu em 12/11/2026: nunca foi usada, e
+# varria a pasta dados/entrada/ — o que não combina com o modelo atual, em
+# que a fatura só entra pelo envio na tela da conta. A pasta e o módulo
+# automacao/coleta/manual.py continuam: a Manutenção ainda os usa.
 
 
 @app.get("/auditoria", response_class=HTMLResponse)
@@ -1691,6 +1790,651 @@ def diagnostico(request: Request):
 
 
 # --------------------------------------------------------------------------- #
+# Previsão orçamentária — lançamentos não recorrentes, reservas e cartões
+# --------------------------------------------------------------------------- #
+#
+# Tudo grava em dados/estado.db (fora do git). Nenhuma rota daqui apaga linha:
+# cancelar marca quem e quando, e o item continua visível, riscado.
+
+
+def _quem(request: Request) -> str:
+    usuario = getattr(request.state, "usuario", None)
+    return getattr(usuario, "email", "") or ""
+
+
+def _recado(destino: str, *, guardado: str = "", erro: str = "") -> RedirectResponse:
+    separador = "&" if "?" in destino else "?"
+    if guardado:
+        destino += f"{separador}guardado={quote(guardado)}"
+    elif erro:
+        destino += f"{separador}erro={quote(erro)}"
+    return RedirectResponse(destino, status_code=303)
+
+
+def _formatar_inscricao(texto: str) -> str:
+    """CNPJ ou CPF na forma de sempre; número que não fecha fica como veio."""
+    numero = so_digitos(texto)
+    if len(numero) == 14:
+        return formatar_cnpj(numero) or texto
+    if len(numero) == 11:
+        return f"{numero[:3]}.{numero[3:6]}.{numero[6:9]}-{numero[9:]}"
+    return texto.strip()
+
+
+def _achar_beneficiario(busca: str) -> Beneficiario | None:
+    """
+    O cadastro que a busca aponta: pelo CNPJ/CPF (com ou sem pontuação), pelo
+    rótulo da lista ("NOME — CNPJ") ou pelo nome.
+    """
+    busca = (busca or "").strip()
+    if not busca:
+        return None
+    if " — " in busca:
+        nome, _, doc = busca.rpartition(" — ")
+        return beneficiario_por_cnpj(doc) or beneficiario_por_nome(nome)
+    return beneficiario_por_cnpj(busca) or beneficiario_por_nome(busca)
+
+
+def _resolver_beneficiario(form) -> tuple[str | None, Beneficiario | None]:
+    """
+    (nome para o lançamento, beneficiário novo a gravar — ou None).
+
+    `None` no nome = o formulário não trouxe o campo: a edição não mexe nele.
+    Beneficiário fora do cadastro é recusado, a menos que venha o cadastro
+    novo junto: a autorização precisa do CNPJ e dos dados bancários dele, e um
+    nome solto sairia como #N/D no C13 da planilha.
+
+    O novo NÃO é gravado aqui. Quem chama grava depois que o lançamento
+    passar na validação — senão um lançamento recusado deixaria um
+    beneficiário cadastrado sem ninguém ter pedido.
+    """
+    if "beneficiario_busca" not in form:
+        if "beneficiario" in form:  # formulário de antes desta versão
+            return str(form.get("beneficiario") or "").strip(), None
+        return None, None
+
+    busca = str(form.get("beneficiario_busca") or "").strip()
+    quer_novo = str(form.get("benef_novo") or "") == "1"
+    existente = _achar_beneficiario(busca)
+    if existente is not None:
+        return existente.nome, None
+    if not quer_novo:
+        if not busca:
+            return "", None
+        raise orc.ErroLancamento(
+            f"o beneficiário “{busca}” não está no cadastro. Digite o CNPJ (ou CPF) "
+            "e preencha os dados que aparecem embaixo, ou escolha um da lista.")
+
+    def texto(campo: str) -> str:
+        return str(form.get(campo) or "").strip()
+
+    nome = texto("novo_nome")
+    inscricao = texto("novo_cnpj") or (busca if len(so_digitos(busca)) in (11, 14) else "")
+    if not nome:
+        raise orc.ErroLancamento("cadastro do beneficiário: informe a razão social (ou o nome)")
+    if len(so_digitos(inscricao)) not in (11, 14):
+        raise orc.ErroLancamento(
+            "cadastro do beneficiário: informe o CNPJ (14 dígitos) ou o CPF (11), "
+            "com ou sem pontuação")
+    mesmo_numero = beneficiario_por_cnpj(inscricao)
+    if mesmo_numero is not None:
+        # Corrida entre duas abas, ou o número digitado no lugar errado: usa o
+        # que já existe em vez de duplicar a empresa com outro nome.
+        return mesmo_numero.nome, None
+    mesmo_nome = beneficiario_por_nome(nome)
+    if mesmo_nome is not None:
+        raise orc.ErroLancamento(
+            f"já existe um beneficiário chamado “{mesmo_nome.nome}”"
+            + (f" ({mesmo_nome.cnpj})" if mesmo_nome.cnpj else "")
+            + " — escolha-o na lista ou confira o CNPJ.")
+    novo = Beneficiario(
+        nome=nome, cnpj=_formatar_inscricao(inscricao),
+        contato=texto("novo_contato") or None, telefone=texto("novo_telefone") or None,
+        banco=texto("novo_banco") or None, agencia=texto("novo_agencia") or None,
+        conta=texto("novo_conta") or None,
+    )
+    return novo.nome, novo
+
+
+def _gravar_beneficiario_novo(novo: Beneficiario | None) -> str:
+    """Grava o beneficiário que veio com o lançamento. Devolve o recado."""
+    if novo is None:
+        return ""
+    salvar_beneficiarios(sorted([*beneficiarios(), novo], key=lambda b: b.nome))
+    log.info("beneficiário %r cadastrado pelo lançamento não recorrente", novo.nome)
+    return f" Beneficiário {novo.nome} cadastrado."
+
+
+def _campos_do_lancamento(form) -> dict:
+    """
+    Só devolve o que veio no formulário.
+
+    Campo ausente fica de fora em vez de virar vazio — é o que deixa a edição
+    parcial sem zerar o resto (ver `orc.atualizar_lancamento`).
+    """
+    campos: dict = {}
+    for nome in ("descricao", "valor", "forma", "parcelas",
+                 "pagante", "observacao"):
+        if nome in form:
+            campos[nome] = str(form.get(nome) or "")
+    if "data_compra" in form:
+        campos["data_compra"] = _para_data(str(form.get("data_compra") or ""))
+    if "vencimento" in form:
+        campos["vencimento"] = _para_data(str(form.get("vencimento") or ""))
+    for nome in ("cartao_id", "reserva_id"):
+        if nome in form:
+            bruto = str(form.get(nome) or "").strip()
+            campos[nome] = int(bruto) if bruto.isdigit() else None
+    # Obrigatórias no formulário (25/11/2026), mas só quando ele as manda:
+    # POST sem os campos (edição parcial, tela antiga) mantém o que está gravado.
+    if "natureza1" in form or "natureza2" in form:
+        try:
+            campos["natureza1"], campos["natureza2"] = naturezas_orc.conferir(
+                str(form.get("natureza1") or ""), str(form.get("natureza2") or ""))
+        except ValueError as exc:
+            raise orc.ErroLancamento(str(exc)) from None
+    return campos
+
+
+def _contexto_lancamentos(request: Request, competencia: Competencia) -> dict:
+    return {
+        **contexto_base(request, competencia),
+        "FORMAS": orc.FORMAS,
+        "MAXIMO_PARCELAS": orc.MAXIMO_PARCELAS,
+        "cartoes": orc.listar_cartoes(),
+        "cartoes_todos": {c.id: c for c in orc.listar_cartoes(incluir_inativos=True)},
+        "reservas_ativas": orc.listar_reservas(incluir_canceladas=False),
+        "reservas_todas": {r.id: r for r in orc.listar_reservas()},
+        "guardado": request.query_params.get("guardado", ""),
+        "erro": request.query_params.get("erro", ""),
+        "hoje": date.today(),
+        "NATUREZAS": naturezas_orc.opcoes(),
+    }
+
+
+@app.get("/previsao", response_class=HTMLResponse)
+def tela_previsao(request: Request, meses: int = 12):
+    competencia = competencia_de(request)
+    # 1 = "Este mês": só o mês escolhido no cabeçalho, já aberto no detalhe.
+    meses = max(1, min(meses, 24))
+    try:
+        grade = previsao_orc.montar(competencia, meses)
+    except ErroConfiguracao as exc:
+        return templates.TemplateResponse(
+            request, "configuracao_pendente.html",
+            {**contexto_base(request, competencia), "erro": str(exc)},
+        )
+    return templates.TemplateResponse(
+        request,
+        "previsao.html",
+        {
+            **contexto_base(request, competencia),
+            "grade": grade,
+            "meses": meses,
+            "total_periodo": sum(m.total for m in grade),
+            "maior": max((m.total for m in grade), default=0) or 1,
+            "aberto": request.query_params.get("mes", str(competencia)),
+            "e_mes_atual": competencia == Competencia.atual(),
+            "centavos_em_reais": orc.reais,
+        },
+    )
+
+
+def _pedido_do_relatorio(request: Request, competencia: Competencia):
+    """
+    Período e tipos do relatório, lidos da URL.
+
+    Sem `de`, começa no mês do cabeçalho e vai três meses à frente — é o
+    que a troca de mês no menu suspenso produz. Sem nenhum tipo marcado vale
+    tudo: tabela vazia por esquecimento de caixa não ajuda ninguém. O
+    `filtrado` distingue "não marquei nada" de "nunca abri o filtro".
+    """
+    def mes(nome: str, padrao: Competencia) -> Competencia:
+        bruto = request.query_params.get(nome, "")
+        try:
+            return Competencia.de_texto(bruto) if bruto else padrao
+        except ValueError:
+            return padrao
+
+    inicio = mes("de", competencia)
+    fim = mes("ate", inicio.somar(2))
+    marcados = [t for t in request.query_params.getlist("tipo") if t in relatorio_orc.TIPOS]
+    return inicio, fim, tuple(marcados) or tuple(relatorio_orc.TIPOS)
+
+
+@app.get("/relatorio", response_class=HTMLResponse)
+def tela_relatorio(request: Request):
+    competencia = competencia_de(request)
+    inicio, fim, tipos = _pedido_do_relatorio(request, competencia)
+    try:
+        rel = relatorio_orc.montar(inicio, fim, tipos)
+    except ErroConfiguracao as exc:
+        return templates.TemplateResponse(
+            request, "configuracao_pendente.html",
+            {**contexto_base(request, competencia), "erro": str(exc)},
+        )
+    consulta = [("de", str(rel.inicio)), ("ate", str(rel.fim))] + [("tipo", t) for t in rel.tipos]
+    return templates.TemplateResponse(
+        request,
+        "relatorio.html",
+        {
+            **contexto_base(request, competencia),
+            "rel": rel,
+            "resumo": rel.resumo(),
+            "TIPOS_RELATORIO": relatorio_orc.TIPOS,
+            "MAXIMO_MESES_RELATORIO": relatorio_orc.MAXIMO_MESES,
+            "cortado": len(orc.meses_entre(min(inicio, fim), max(inicio, fim)))
+                       > relatorio_orc.MAXIMO_MESES,
+            "endereco_planilha": "/relatorio/planilha?" + "&".join(
+                f"{k}={quote(v)}" for k, v in consulta),
+        },
+    )
+
+
+@app.get("/relatorio/planilha")
+def baixar_relatorio(request: Request):
+    """
+    A planilha do relatório, montada na hora e entregue direto ao navegador.
+
+    Nada é gravado em disco: o arquivo só existe na pasta de downloads de
+    quem pediu. `no-store` pelo mesmo motivo do PDF — o nome do arquivo se
+    repete a cada mês pedido, e o navegador entregaria o de antes.
+    """
+    competencia = competencia_de(request)
+    inicio, fim, tipos = _pedido_do_relatorio(request, competencia)
+    rel = relatorio_orc.montar(inicio, fim, tipos)
+    conteudo = relatorio_orc.planilha(rel, logo=AQUI / "static" / "logo.png")
+    nome = relatorio_orc.nome_do_arquivo(rel)
+    # Nome com acento vai no filename* (RFC 5987); o filename simples fica
+    # sem acento para navegador antigo não trocar por "download".
+    simples = nome.encode("ascii", "ignore").decode() or "relatorio.xlsx"
+    log.info("relatório %s a %s baixado por %s (%d linhas)",
+             rel.inicio, rel.fim, _quem(request) or "?", len(rel.linhas))
+    return Response(
+        conteudo,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f"attachment; filename=\"{simples}\"; "
+                                   f"filename*=UTF-8''{quote(nome)}",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+def _celula_online(coluna: str, valor) -> str:
+    """Um valor da planilha online como a tela mostra: data, reais ou texto."""
+    if valor in (None, ""):
+        return "—"
+    if isinstance(valor, (date, datetime)):
+        return data_br(valor)
+    if coluna in (planilha_online.C_VALOR, planilha_online.C_RECEB) and isinstance(valor, (int, float)):
+        return moeda(valor)
+    if isinstance(valor, float) and valor.is_integer():
+        return str(int(valor))
+    return str(valor)
+
+
+def _consulta_do_relatorio(rel) -> str:
+    pares = [("de", str(rel.inicio)), ("ate", str(rel.fim))] + [("tipo", t) for t in rel.tipos]
+    return "&".join(f"{k}={quote(v)}" for k, v in pares)
+
+
+@app.get("/relatorio/online", response_class=HTMLResponse)
+def tela_planilha_online(request: Request):
+    """
+    Prévia da atualização da planilha online do financeiro.
+
+    Só abre o Excel com `ler=1` (o botão da tela): ler a planilha do
+    SharePoint leva de 10 a 40 segundos, e a página precisa abrir antes,
+    para dizer o que vai acontecer e pedir o endereço quando falta.
+    """
+    competencia = competencia_de(request)
+    inicio, fim, tipos = _pedido_do_relatorio(request, competencia)
+    rel = relatorio_orc.montar(inicio, fim, tipos)
+    plano = leitura = None
+    erro = request.query_params.get("erro", "")
+    if request.query_params.get("ler") == "1" and not erro:
+        try:
+            plano, leitura = planilha_online.previa(rel)
+        except planilha_online.ErroPlanilhaOnline as exc:
+            erro = str(exc)
+        except Exception as exc:  # noqa: BLE001 — Excel/COM: o recado vai para a tela
+            log.exception("planilha online: falha na prévia")
+            erro = f"o Excel falhou ao ler a planilha online: {exc}"
+    return templates.TemplateResponse(
+        request,
+        "planilha_online.html",
+        {
+            **contexto_base(request, competencia),
+            "rel": rel,
+            "conf": planilha_online.configuracao(),
+            "nome_esperado": planilha_online.NOME_ESPERADO,
+            "plano": plano,
+            "leitura": leitura,
+            "erro": erro,
+            "guardado": request.query_params.get("guardado", ""),
+            "consulta": _consulta_do_relatorio(rel),
+            "TIPOS_RELATORIO": relatorio_orc.TIPOS,
+            "PO": planilha_online,
+            "celula": _celula_online,
+        },
+    )
+
+
+@app.post("/relatorio/online/endereco")
+async def planilha_online_endereco(request: Request):
+    form = await request.form()
+    voltar = f"/relatorio/online?competencia={form.get('competencia', '')}&{form.get('consulta', '')}"
+    try:
+        planilha_online.salvar_endereco(str(form.get("endereco") or ""))
+    except planilha_online.ErroPlanilhaOnline as exc:
+        return _recado(voltar, erro=str(exc))
+    return _recado(voltar, guardado="Endereço da planilha online guardado.")
+
+
+@app.post("/relatorio/online/gravar")
+async def planilha_online_gravar(request: Request):
+    """
+    Grava o que a prévia mostrou — e só aquilo: `gravar` refaz o plano e
+    para se a assinatura não bater com a da prévia confirmada.
+    """
+    form = await request.form()
+    competencia = Competencia.de_texto(str(form.get("competencia") or Competencia.atual()))
+    inicio = Competencia.de_texto(str(form.get("de")))
+    fim = Competencia.de_texto(str(form.get("ate")))
+    tipos = tuple(t for t in form.getlist("tipo") if t in relatorio_orc.TIPOS) or tuple(relatorio_orc.TIPOS)
+    rel = relatorio_orc.montar(inicio, fim, tipos)
+    voltar = f"/relatorio/online?competencia={competencia}&{_consulta_do_relatorio(rel)}"
+    try:
+        feito = planilha_online.gravar(rel, str(form.get("assinatura") or ""))
+    except planilha_online.ErroPlanilhaOnline as exc:
+        return _recado(voltar, erro=str(exc))
+    except Exception as exc:  # noqa: BLE001
+        log.exception("planilha online: falha ao gravar")
+        return _recado(voltar, erro=f"o Excel falhou ao gravar a planilha online: {exc}")
+    log.info("planilha online atualizada por %s: %d linha(s) mudaram, %d nova(s)",
+             _quem(request) or "?", feito.atualizadas, feito.acrescentadas)
+    recado = (f"{feito.nome}: {feito.atualizadas} linha(s) atualizada(s) e "
+              f"{feito.acrescentadas} linha(s) nova(s).")
+    if feito.backup:
+        recado += f" A planilha como estava antes ficou copiada em {feito.backup}."
+    return _recado(voltar, guardado=recado)
+
+
+@app.get("/lancamentos", response_class=HTMLResponse)
+def tela_lancamentos(request: Request):
+    competencia = competencia_de(request)
+    todos = orc.listar_lancamentos()
+    do_mes = [(l, l.parcela_em(competencia)) for l in todos if not l.cancelado]
+    do_mes = [(l, p) for l, p in do_mes if p is not None]
+    return templates.TemplateResponse(
+        request,
+        "lancamentos.html",
+        {
+            **_contexto_lancamentos(request, competencia),
+            "do_mes": do_mes,
+            "total_do_mes": sum(p.valor_centavos for _, p in do_mes),
+            "ativos": [l for l in todos if not l.cancelado],
+            "cancelados": [l for l in todos if l.cancelado],
+            "processos": {l.id: processo_nr.resumo(l) for l in todos if l.processo_iniciado},
+        },
+    )
+
+
+@app.post("/lancamentos/novo")
+async def lancamento_novo(request: Request):
+    form = await request.form()
+    competencia = str(form.get("competencia") or Competencia.atual())
+    try:
+        campos = _campos_do_lancamento(form)
+        nome, novo = _resolver_beneficiario(form)
+        if nome is not None:
+            campos["beneficiario"] = nome
+        lanc = orc.criar_lancamento(campos, usuario=_quem(request))
+    except orc.ErroLancamento as exc:
+        return _recado(f"/lancamentos?competencia={competencia}", erro=str(exc))
+    recado = _gravar_beneficiario_novo(novo)
+    # Vai para a tela do lançamento, e não de volta à lista: é lá que se
+    # inicia o processo da autorização e se mandam os documentos.
+    return _recado(
+        f"/lancamentos/{lanc.id}?competencia={competencia}",
+        guardado=f"Lançamento “{lanc.descricao}” gravado: "
+                 f"{lanc.parcelas}x a partir de {lanc.primeira_competencia.extenso}.{recado}",
+    )
+
+
+# As rotas de reserva vêm antes de /lancamentos/{lanc_id}: com o id tipado
+# como int, "reservas" cairia na rota do lançamento e daria erro 422.
+@app.get("/lancamentos/reservas", response_class=HTMLResponse)
+def tela_reservas(request: Request):
+    competencia = competencia_de(request)
+    reservas = orc.listar_reservas()
+    usos: dict[int, list] = {}
+    for lanc in orc.listar_lancamentos(incluir_cancelados=False):
+        if lanc.reserva_id:
+            usos.setdefault(lanc.reserva_id, []).append(lanc)
+    return templates.TemplateResponse(
+        request,
+        "reservas.html",
+        {
+            **_contexto_lancamentos(request, competencia),
+            "reservas": reservas,
+            "saldos": previsao_orc.saldo_atual_das_reservas(competencia),
+            "usos": usos,
+        },
+    )
+
+
+def _competencia_do_form(bruto) -> Competencia:
+    try:
+        return Competencia.de_texto(str(bruto or ""))
+    except ValueError:
+        raise orc.ErroLancamento(f"mês não reconhecido: {bruto!r}") from None
+
+
+@app.post("/lancamentos/reservas/nova")
+async def reserva_nova(request: Request):
+    form = await request.form()
+    voltar = f"/lancamentos/reservas?competencia={form.get('competencia', '')}"
+    try:
+        reserva = orc.salvar_reserva(
+            descricao=str(form.get("descricao") or ""),
+            valor=str(form.get("valor") or ""),
+            inicio=_competencia_do_form(form.get("inicio")),
+            alvo=_competencia_do_form(form.get("alvo")),
+            observacao=str(form.get("observacao") or ""),
+            usuario=_quem(request),
+        )
+    except orc.ErroLancamento as exc:
+        return _recado(voltar, erro=str(exc))
+    return _recado(voltar, guardado=(
+        f"Reserva “{reserva.descricao}” criada: {moeda(orc.reais(reserva.aporte_mensal))} "
+        f"por mês, {len(reserva.meses)} aporte(s)."))
+
+
+@app.post("/lancamentos/reservas/{reserva_id}")
+async def reserva_editar(reserva_id: int, request: Request):
+    form = await request.form()
+    voltar = f"/lancamentos/reservas?competencia={form.get('competencia', '')}"
+    atual = orc.obter_reserva(reserva_id)
+    if atual is None:
+        return _recado(voltar, erro="reserva não encontrada")
+    try:
+        orc.salvar_reserva(
+            id_=reserva_id,
+            descricao=str(form.get("descricao", atual.descricao)),
+            valor=str(form.get("valor", orc.reais(atual.valor_centavos))),
+            inicio=_competencia_do_form(form.get("inicio", str(atual.inicio))),
+            alvo=_competencia_do_form(form.get("alvo", str(atual.alvo))),
+            observacao=str(form.get("observacao", atual.observacao)),
+        )
+    except orc.ErroLancamento as exc:
+        return _recado(voltar, erro=str(exc))
+    return _recado(voltar, guardado="Reserva atualizada.")
+
+
+@app.post("/lancamentos/reservas/{reserva_id}/situacao")
+def reserva_situacao(
+    reserva_id: int, request: Request, acao: str = Form(...),
+    competencia: str = Form(""), ultimo_aporte: str = Form(""),
+):
+    voltar = f"/lancamentos/reservas?competencia={competencia}"
+    try:
+        if acao == "encerrar":
+            orc.encerrar_reserva(reserva_id, _competencia_do_form(ultimo_aporte))
+            recado = "Aportes encerrados — os meses seguintes deixam de reservar."
+        elif acao == "reabrir":
+            orc.encerrar_reserva(reserva_id, None)
+            recado = "Aportes reabertos até o mês alvo."
+        elif acao == "cancelar":
+            orc.cancelar_reserva(reserva_id, _quem(request))
+            recado = "Reserva cancelada: saiu da previsão, mas continua na lista."
+        elif acao == "reativar":
+            orc.reativar_reserva(reserva_id)
+            recado = "Reserva reativada."
+        else:
+            return _recado(voltar, erro=f"ação desconhecida: {acao}")
+    except orc.ErroLancamento as exc:
+        return _recado(voltar, erro=str(exc))
+    return _recado(voltar, guardado=recado)
+
+
+@app.get("/lancamentos/{lanc_id}", response_class=HTMLResponse)
+def tela_lancamento(request: Request, lanc_id: int):
+    competencia = competencia_de(request)
+    lanc = orc.obter_lancamento(lanc_id)
+    if lanc is None:
+        return _recado(f"/lancamentos?competencia={competencia}",
+                       erro="lançamento não encontrado")
+    amb = ambiente()
+    curto, pasta, raiz = processo_nr.sugerir(lanc, amb)
+    regras = processo_nr.regras(amb)
+    return templates.TemplateResponse(
+        request,
+        "lancamento.html",
+        {**_contexto_lancamentos(request, competencia), "l": lanc,
+         "parcelas": lanc.lista_de_parcelas(),
+         "processo": processo_nr.resumo(lanc),
+         "processo_faltas": processo_nr.o_que_falta(lanc, amb),
+         "processo_curto": curto, "processo_pasta": pasta, "processo_raiz": raiz,
+         "processo_raiz_padrao": str(processo_nr.pasta_raiz(amb)),
+         "processo_pastas": processo_nr.pastas_existentes(amb),
+         "processo_regras": regras,
+         "processo_mes": (lanc.processo_competencia
+                          or (Competencia.de_data(lanc.vencimento) if lanc.vencimento else None))},
+    )
+
+
+@app.post("/lancamentos/{lanc_id}/processo")
+async def lancamento_processo(lanc_id: int, request: Request):
+    """
+    Inicia o processo da autorização — ou troca nome, pasta e caminho no
+    OneDrive antes da planilha.
+
+    `raiz` ausente do formulário (tela antiga, POST parcial) mantém o caminho
+    gravado; só o campo presente e em branco volta para a pasta padrão. Por
+    isso o formulário é lido cru: o `Form(None)` do FastAPI entrega campo em
+    branco como `None`, e "voltar à padrão" virava "manter o que estava".
+
+    Na primeira vez, vai direto para a tela das etapas: o próximo passo é
+    mandar os documentos, e ele mora lá.
+    """
+    form = await request.form()
+    competencia = str(form.get("competencia") or "")
+    curto = str(form.get("curto") or "")
+    pasta = str(form.get("pasta") or "")
+    raiz = str(form["raiz"]) if "raiz" in form else None
+    voltar = f"/lancamentos/{lanc_id}?competencia={competencia}"
+    antes = orc.obter_lancamento(lanc_id)
+    try:
+        lanc = processo_nr.iniciar(lanc_id, curto=curto, pasta=pasta, raiz=raiz)
+    except processo_nr.ErroProcesso as exc:
+        return _recado(voltar, erro=str(exc))
+    if antes is not None and antes.processo_iniciado:
+        destino = processo_nr.resumo(lanc) or {}
+        return _recado(voltar, guardado=(
+            f"Nome e caminho atualizados: {lanc.processo_nome}, em {destino.get('destino', '')}."))
+    return RedirectResponse(
+        f"/conta/{processo_nr.id_da_conta(lanc.id)}?competencia={lanc.processo_competencia}",
+        status_code=303,
+    )
+
+
+@app.post("/lancamentos/{lanc_id}")
+async def lancamento_editar(request: Request, lanc_id: int):
+    form = await request.form()
+    voltar = f"/lancamentos/{lanc_id}?competencia={form.get('competencia', '')}"
+    antes = orc.obter_lancamento(lanc_id)
+    try:
+        campos = _campos_do_lancamento(form)
+        nome, novo = _resolver_beneficiario(form)
+        if nome is not None:
+            campos["beneficiario"] = nome
+        depois = orc.atualizar_lancamento(lanc_id, campos)
+    except orc.ErroLancamento as exc:
+        return _recado(voltar, erro=str(exc))
+    recado = "Lançamento atualizado." + _gravar_beneficiario_novo(novo)
+    levados = processo_nr.sincronizar(antes, depois) if antes else []
+    if levados:
+        recado += (" O processo da autorização recebeu: " + ", ".join(levados)
+                   + ". Se a planilha já foi gerada, gere de novo na etapa 3.")
+    return _recado(voltar, guardado=recado)
+
+
+@app.post("/lancamentos/{lanc_id}/cancelar")
+def lancamento_cancelar(
+    request: Request, lanc_id: int, competencia: str = Form(""), motivo: str = Form(""),
+):
+    orc.cancelar_lancamento(lanc_id, _quem(request), motivo)
+    return _recado(f"/lancamentos/{lanc_id}?competencia={competencia}",
+                   guardado="Lançamento cancelado: saiu da previsão, mas continua na lista.")
+
+
+@app.post("/lancamentos/{lanc_id}/reativar")
+def lancamento_reativar(lanc_id: int, competencia: str = Form("")):
+    orc.reativar_lancamento(lanc_id)
+    return _recado(f"/lancamentos/{lanc_id}?competencia={competencia}",
+                   guardado="Lançamento reativado: voltou para a previsão.")
+
+
+@app.get("/configuracao/cartoes", response_class=HTMLResponse)
+def tela_cartoes(request: Request):
+    competencia = competencia_de(request)
+    em_uso: dict[int, int] = {}
+    for lanc in orc.listar_lancamentos(incluir_cancelados=False):
+        if lanc.cartao_id:
+            em_uso[lanc.cartao_id] = em_uso.get(lanc.cartao_id, 0) + 1
+    return templates.TemplateResponse(
+        request,
+        "cartoes.html",
+        {**_contexto_lancamentos(request, competencia),
+         "lista": orc.listar_cartoes(incluir_inativos=True), "em_uso": em_uso},
+    )
+
+
+@app.post("/configuracao/cartoes/salvar")
+def cartao_salvar(
+    competencia: str = Form(""), id_: str = Form(""), apelido: str = Form(""),
+    final: str = Form(""),
+):
+    voltar = f"/configuracao/cartoes?competencia={competencia}"
+    try:
+        cartao = orc.salvar_cartao(
+            id_=int(id_) if id_.isdigit() else None, apelido=apelido, final=final)
+    except orc.ErroLancamento as exc:
+        return _recado(voltar, erro=str(exc))
+    return _recado(voltar, guardado=f"Cartão {cartao.rotulo} gravado.")
+
+
+@app.post("/configuracao/cartoes/{cartao_id}/ativo")
+def cartao_ativo(cartao_id: int, competencia: str = Form(""), ativo: str = Form("0")):
+    orc.definir_cartao_ativo(cartao_id, ativo == "1")
+    return _recado(f"/configuracao/cartoes?competencia={competencia}",
+                   guardado="Cartão reativado." if ativo == "1" else
+                   "Cartão desativado: some da lista de novos lançamentos.")
+
+
+# --------------------------------------------------------------------------- #
 # Configuração — contas ativas do mês e cadastro de conta nova
 # --------------------------------------------------------------------------- #
 
@@ -1700,10 +2444,11 @@ def contas_ativas_de(competencia: Competencia) -> list:
     Contas que valem nesta competência.
 
     Se o mês já foi configurado no painel, manda a configuração. Se não, vale
-    o `ativo` do registro — assim um mês novo nasce com o padrão em vez de
-    nascer vazio.
+    a do último mês configurado antes dele (`estado.contas_herdadas`) — o mês
+    novo espelha as recorrentes ativas do anterior. Só sem mês configurado
+    nenhum para trás é que vale o `ativo` do registro.
     """
-    escolhidas = estado.contas_do_mes(competencia)
+    escolhidas, _ = estado.contas_herdadas(competencia)
     if escolhidas is None:
         return [c for c in contas() if c.ativo]
     return [c for c in contas() if c.id in escolhidas]
@@ -1711,6 +2456,7 @@ def contas_ativas_de(competencia: Competencia) -> list:
 
 @app.get("/configuracao", response_class=HTMLResponse)
 def configuracao(request: Request):
+    _fixar_mes_corrente()
     competencia = competencia_de(request)
 
     try:
@@ -1722,7 +2468,7 @@ def configuracao(request: Request):
             {**contexto_base(request, competencia), "erro": str(exc)},
         )
 
-    escolhidas = estado.contas_do_mes(competencia)
+    escolhidas, herdado_de = estado.contas_herdadas(competencia)
     ativas_ids = (
         escolhidas if escolhidas is not None else {c.id for c in todas if c.ativo}
     )
@@ -1734,7 +2480,10 @@ def configuracao(request: Request):
             **contexto_base(request, competencia),
             "todas": todas,
             "ativas_ids": ativas_ids,
-            "mes_configurado": escolhidas is not None,
+            "mes_configurado": herdado_de == competencia,
+            # De que mês veio a lista quando este ainda não foi salvo.
+            # `None` = de nenhum: vale o `ativo` do registro.
+            "herdado_de": herdado_de if herdado_de != competencia else None,
             # Só os OUTROS meses: copiar o mês para ele mesmo não faz nada, e
             # a lista vinha vazia quando agosto era o único configurado.
             "meses_para_copiar": [
@@ -1743,17 +2492,28 @@ def configuracao(request: Request):
             "grupos_existentes": sorted(
                 {c.email.grupo for c in todas if c.email.grupo}
             ),
-            "formatos": list(FORMATOS_PASTA_MES),
-            "pastas": sorted(
-                {c.pasta for c in todas}
-                | {
-                    p.name
-                    for p in ambiente().caminhos.autorizacoes.iterdir()
-                    if p.is_dir()
-                }
-            ),
+            **_opcoes_conta_nova(),
         },
     )
+
+
+def _opcoes_conta_nova() -> dict:
+    """
+    As listas do formulário de conta nova, que mora em duas telas (Faturas
+    ativas e Contas do mês): formatos de pasta de mês e as pastas que já
+    existem em "Autorizações de pagamento", para sugerir.
+
+    OneDrive fora do ar não pode derrubar a lista do mês: sem a pasta, a
+    sugestão fica só com as pastas do registro.
+    """
+    try:
+        no_disco = {p.name for p in ambiente().caminhos.autorizacoes.iterdir() if p.is_dir()}
+    except OSError:
+        no_disco = set()
+    return {
+        "formatos": list(FORMATOS_PASTA_MES),
+        "pastas": sorted({c.pasta for c in contas()} | no_disco, key=str.casefold),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -1850,7 +2610,8 @@ def _quando_foi_despachada(proc) -> date | None:
     1. `enviado_em` — a data gravada quando a mensagem realmente saiu, seja
        pela ferramenta, seja no registro manual de "enviei por fora". É a
        única que fala do e-mail em si;
-    2. o momento em que o checklist foi marcado, para as faturas fechadas
+    2. o momento em que a última etapa ligada fechou (o checklist, ou o
+       e-mail com o checklist desligado), para as faturas fechadas
        antes de a ferramenta passar a despachar (aí não há `enviado_em`);
     3. `None`, quando ainda não saiu.
 
@@ -1861,7 +2622,8 @@ def _quando_foi_despachada(proc) -> date | None:
         return proc.enviado_em
     if not proc.concluido:
         return None
-    ultima = proc.resultados.get(Etapa.CHECKLIST)
+    # A última etapa LIGADA: com o checklist desligado, a conta fecha no e-mail.
+    ultima = proc.resultados.get(etapas_ativas()[-1])
     return ultima.atualizado_em.date() if ultima and ultima.atualizado_em else None
 
 
@@ -1949,7 +2711,7 @@ def tela_parametros(request: Request):
         ("caminho_trabalho", "Área de trabalho local",
          str(cru.get("trabalho", "dados/trabalho")).strip(), c.trabalho.is_dir(),
          "onde a autorização é montada antes de publicar"),
-        ("caminho_entrada", "Entrada manual",
+        ("caminho_entrada", "Pasta de entrada",
          str(cru.get("entrada", "dados/entrada")).strip(), c.entrada.is_dir(),
          "uma subpasta por conta; é para cá que vão os arquivos que você sobe"),
         ("caminho_backups", "Backups",
@@ -2189,7 +2951,17 @@ def tela_email_usuario(request: Request, guardado: str = "", erro: str = ""):
     empresa = email_outlook.empresa_da_assinatura(amb)
     corpo_pessoal = mod.corpo_de(usuario)
     corpo_global = email_outlook._molde(amb, "corpo", email_outlook.CORPO_PADRAO)
-    assinatura = mod.assinatura_de(usuario, empresa)
+    assinatura = email_outlook.assinatura_de(usuario, amb)
+    globais = email_outlook.globais_da_assinatura(amb)
+    # Prévia com as mesmas imagens do Outlook, servidas pelo painel.
+    versao_logo = ""
+    if globais["logo_caminho"]:
+        versao_logo = str(int(globais["logo_caminho"].stat().st_mtime))
+    assinatura_html = email_outlook.html_da_assinatura(
+        {**(assinatura.dados or globais), "logo_src": bool(globais["logo_caminho"])},
+        lambda nome: (f"/configuracao/email/logo?v={versao_logo}" if nome == "logo"
+                      else f"/static/assinatura/{nome}.png"),
+    ) if str(assinatura) else ""
 
     return templates.TemplateResponse(
         request,
@@ -2200,6 +2972,8 @@ def tela_email_usuario(request: Request, guardado: str = "", erro: str = ""):
             "empresa": empresa,
             "pode_editar_empresa": usuario.administrador,
             "assinatura": assinatura,
+            "assinatura_html": assinatura_html,
+            "globais": globais,
             "corpo_pessoal": corpo_pessoal,
             # O texto que vale hoje quando o molde pessoal está vazio: sem ele
             # à vista, "usar o padrão do painel" é uma promessa sem conteúdo.
@@ -2235,7 +3009,8 @@ async def salvar_email_usuario(request: Request):
     voltar = f"/configuracao/email?competencia={competencia}"
 
     mudou: list[str] = []
-    for campo, rotulo in (("funcao", "função"), ("setor", "setor")):
+    for campo, rotulo in (("funcao", "função"), ("setor", "setor"),
+                          ("telefone", "telefone do setor")):
         if campo not in form:
             continue
         novo = str(form.get(campo) or "").strip()
@@ -2287,6 +3062,55 @@ async def salvar_email_usuario(request: Request):
                         status_code=303,
                     )
 
+    # --- telefone geral, site, endereço, logo: globais, só administrador -- #
+    globais_pedidas = {
+        f"email.assinatura.{campo}": str(form.get(f"assinatura_{campo}") or "").strip()
+        for campo in ("telefone_geral", "site", "endereco")
+        if f"assinatura_{campo}" in form
+    }
+    # Caixa desmarcada não vai no formulário; o marcador diz que ela estava lá.
+    if "assinatura_html_presente" in form:
+        globais_pedidas["email.assinatura.html"] = form.get("assinatura_html") == "1"
+    logo = form.get("assinatura_logo")
+    tem_logo = hasattr(logo, "read") and getattr(logo, "filename", "")
+
+    if globais_pedidas or tem_logo:
+        atuais = email_outlook.globais_da_assinatura(ambiente())
+        diferentes = {
+            k: v for k, v in globais_pedidas.items()
+            if v != atuais[k.rsplit(".", 1)[1]]
+        }
+        if (diferentes or tem_logo) and not usuario.administrador:
+            log.warning("usuário %s tentou mudar a assinatura global sem ser "
+                        "administrador — ignorado", usuario.email)
+            recusado += (" Telefone geral, site, endereço e logo não foram "
+                         "alterados: valem para todo mundo e só um administrador muda.")
+        elif diferentes or tem_logo:
+            try:
+                if tem_logo:
+                    rel = await _gravar_logo_assinatura(logo)
+                    mudou.append("logo da assinatura")
+                    if rel != atuais["logo"]:
+                        diferentes["email.assinatura.logo"] = rel
+                if diferentes and not isinstance(ambiente().email.get("assinatura"), dict):
+                    # Primeira vez: o bloco não existe no settings.yaml e o
+                    # gravador só escreve em chave cujo pai já existe. Vai
+                    # o bloco inteiro de uma vez.
+                    bloco = {c: atuais[c] for c in ("telefone_geral", "site", "endereco", "logo", "html")}
+                    bloco.update({k.rsplit(".", 1)[1]: v for k, v in diferentes.items()})
+                    diferentes = {"email.assinatura": bloco}
+                aplicadas = salvar_settings(diferentes) if diferentes else []
+                mudou.extend(a.split(":", 1)[0].replace("email.assinatura.", "assinatura: ")
+                             for a in aplicadas)
+            except ValueError as exc:
+                return RedirectResponse(voltar + "&erro=" + quote(str(exc)), status_code=303)
+            except Exception as exc:  # noqa: BLE001 — a tela tem que dizer
+                log.exception("falha ao gravar email.assinatura")
+                return RedirectResponse(
+                    voltar + "&erro=" + quote(f"não consegui gravar: {exc}"),
+                    status_code=303,
+                )
+
     if not mudou:
         return RedirectResponse(
             voltar + "&guardado=" + quote("nada mudou." + recusado), status_code=303
@@ -2296,6 +3120,59 @@ async def salvar_email_usuario(request: Request):
         voltar + "&guardado=" + quote("salvo: " + ", ".join(mudou) + "." + recusado),
         status_code=303,
     )
+
+
+_LOGO_LIMITE_BYTES = 300 * 1024
+
+
+async def _gravar_logo_assinatura(arquivo: UploadFile) -> str:
+    """
+    Grava a logo enviada em `dados/assinatura/logo.png` (ou `.jpg`) e devolve
+    esse caminho relativo, que é o que vai em `email.assinatura.logo`.
+
+    A anterior vai antes para `dados/backups/` — trocar a logo errada não
+    pode custar a certa. PNG ou JPG só, e pequena: ela vai em todo e-mail.
+    """
+    from datetime import datetime as _dt
+    from automacao.entrega import email_outlook
+
+    conteudo = await arquivo.read()
+    if not conteudo:
+        raise ValueError("o arquivo da logo veio vazio.")
+    if len(conteudo) > _LOGO_LIMITE_BYTES:
+        raise ValueError(f"a logo tem {len(conteudo) // 1024} KB; o limite é "
+                         f"{_LOGO_LIMITE_BYTES // 1024} KB (ela vai em todo e-mail).")
+    if conteudo.startswith(b"\x89PNG"):
+        sufixo = ".png"
+    elif conteudo.startswith(b"\xff\xd8"):
+        # Extensão de acordo com o conteúdo: o Outlook decide o tipo da
+        # imagem embutida pelo nome do anexo.
+        sufixo = ".jpg"
+    else:
+        raise ValueError("a logo precisa ser PNG ou JPG.")
+
+    rel = str(Path(email_outlook.LOGO_ASSINATURA_PADRAO).with_suffix(sufixo)).replace("\\", "/")
+    destino = RAIZ_PROJETO / rel
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    if destino.is_file():
+        backups = RAIZ_PROJETO / "dados" / "backups"
+        backups.mkdir(parents=True, exist_ok=True)
+        carimbo = _dt.now().strftime("%Y%m%d-%H%M%S")
+        (backups / f"logo-assinatura-{carimbo}{destino.suffix}").write_bytes(destino.read_bytes())
+    destino.write_bytes(conteudo)
+    return rel
+
+
+@app.get("/configuracao/email/logo")
+def logo_da_assinatura(request: Request):
+    """A logo da assinatura, para a prévia. Fica em dados/, fora do /static."""
+    from automacao.entrega import email_outlook
+
+    _usuario_logado(request)
+    caminho = email_outlook.globais_da_assinatura(ambiente())["logo_caminho"]
+    if not caminho:
+        raise HTTPException(status_code=404, detail="sem logo configurada.")
+    return FileResponse(caminho)
 
 
 # --------------------------------------------------------------------------- #
@@ -2760,6 +3637,56 @@ async def salvar_tela_beneficiarios(request: Request):
     )
 
 
+@app.get("/configuracao/naturezas", response_class=HTMLResponse)
+def tela_naturezas(request: Request):
+    grupos = naturezas_orc.listar()
+    return templates.TemplateResponse(
+        request,
+        "naturezas.html",
+        {
+            **contexto_base(request, competencia_de(request)),
+            "grupos": grupos,
+            "salvo": naturezas_orc.salvo(),
+            "uso": naturezas_orc.contagem_de_uso(grupos),
+            "fora": naturezas_orc.fora_da_lista(grupos),
+            "guardado": request.query_params.get("guardado", ""),
+        },
+    )
+
+
+@app.post("/configuracao/naturezas")
+async def salvar_naturezas(request: Request):
+    """
+    Grava a lista inteira, na ordem da tela.
+
+    Os grupos vêm numerados (`grupo__0`, `itens__0`…) mais um em branco,
+    `grupo__novo`, para acrescentar. Nome de grupo apagado tira o grupo;
+    conta ou compra que usava algo dele continua com o que tem — a lista é
+    só o que as telas oferecem.
+    """
+    form = await request.form()
+    indices = sorted(
+        int(k.split("__", 1)[1]) for k in form.keys()
+        if k.startswith("grupo__") and k.split("__", 1)[1].isdigit()
+    )
+    grupos = []
+    for chave in [str(i) for i in indices] + ["novo"]:
+        nome = str(form.get(f"grupo__{chave}") or "")
+        itens = str(form.get(f"itens__{chave}") or "").splitlines()
+        grupos.append(naturezas_orc.Grupo(nome, itens))
+    destino = naturezas_orc.salvar(grupos)
+    salvos = naturezas_orc.listar()
+    log.info("naturezas salvas em %s: %d natureza(s) 1, %d natureza(s) 2", destino.name,
+             len(salvos), sum(len(g.itens) for g in salvos))
+    recado = (f"{len(salvos)} natureza(s) 1 e {sum(len(g.itens) for g in salvos)} "
+              "natureza(s) 2 salvas.")
+    return RedirectResponse(
+        f"/configuracao/naturezas?competencia={form.get('competencia', '')}"
+        f"&guardado={quote(recado)}",
+        status_code=303,
+    )
+
+
 def _dia_do_mes(bruto: str) -> int | None:
     bruto = (bruto or "").strip()
     if not bruto.isdigit():
@@ -2855,6 +3782,9 @@ def nova_conta(
     formato_mes: str = Form("MM-AAAA"),
     vencimento_dia: str = Form(""),
     ativar_neste_mes: str = Form(""),
+    apelido: str = Form(""),
+    valor_estimado: str = Form(""),
+    voltar_para: str = Form(""),
 ):
     """
     Cadastra uma conta nova no registro (config/fornecedores.yaml).
@@ -2862,12 +3792,21 @@ def nova_conta(
     Serve para o fornecedor que entrou agora ou para o que existe na planilha
     mas nunca teve pasta de autorização — hoje é o caso de três fornecedores
     da base.
+
+    O mesmo formulário mora em Faturas ativas e na lista de Contas do mês
+    (pedido de 25/11/2026); `voltar_para=lista` devolve para a lista. Só
+    esses dois destinos: endereço de volta vindo do formulário não pode
+    virar redirecionamento para qualquer lugar.
     """
     comp = Competencia.de_texto(competencia)
+    voltar = (f"/?competencia={comp}" if voltar_para == "lista"
+              else f"/configuracao?competencia={comp}")
     pasta = pasta.strip()
     subunidade = subunidade.strip()
     if not pasta:
-        return RedirectResponse(f"/configuracao?competencia={comp}", status_code=303)
+        return _recado(voltar, erro="Informe a pasta da conta no OneDrive.")
+    if formato_mes not in FORMATOS_PASTA_MES:
+        return _recado(voltar, erro=f"Formato de pasta de mês desconhecido: {formato_mes!r}.")
 
     novo_id = gerar_id_conta(pasta, subunidade)
     caminho = DIR_CONFIG / "fornecedores.yaml"
@@ -2875,19 +3814,24 @@ def nova_conta(
 
     if any(c["id"] == novo_id for c in doc["contas"]):
         log.warning("conta %r já existe — nada a fazer", novo_id)
-        return RedirectResponse(f"/configuracao?competencia={comp}", status_code=303)
+        return _recado(voltar, erro=(
+            f"Já existe uma conta com o id {novo_id}. Para usá-la neste mês, "
+            "marque-a em Configuração › Faturas ativas — ou mude a sub-unidade "
+            "se for outra linha do mesmo fornecedor."))
 
     doc["contas"].append(
         {
             "id": novo_id,
             "ativo": True,
             "pasta": pasta,
+            "apelido": apelido.strip() or None,
             "subunidade": subunidade or None,
             "formato_mes": formato_mes,
             "padrao_nome_arquivo": None,
             "aba_autorizacao": "AUTORIZAÇÃO",
             "modelo_base": None,
-            "vencimento_dia": int(vencimento_dia) if vencimento_dia.strip().isdigit() else None,
+            "vencimento_dia": _dia_do_mes(vencimento_dia),
+            "valor_estimado": _para_float(valor_estimado),
             "autorizacao": {},
             "referencia": {},
             "revisar": [
@@ -2902,16 +3846,23 @@ def nova_conta(
         }
     )
 
+    # width=4096: com 120 o PyYAML parte nome longo de fornecedor no meio.
     with caminho.open("w", encoding="utf-8") as fh:
-        yaml.safe_dump(doc, fh, allow_unicode=True, sort_keys=False, width=120)
+        yaml.safe_dump(doc, fh, allow_unicode=True, sort_keys=False, width=4096)
     recarregar()
     log.info("conta %r cadastrada", novo_id)
 
     if ativar_neste_mes == "sim":
-        atuais = estado.contas_do_mes(comp) or {c.id for c in contas() if c.ativo}
-        estado.definir_contas_do_mes(comp, set(atuais) | {novo_id})
-
-    return RedirectResponse(f"/configuracao?competencia={comp}", status_code=303)
+        # Parte do conjunto que a tela MOSTRA para o mês — o herdado, se o mês
+        # ainda não foi salvo. Partir do registro desligaria, sem aviso, as
+        # contas que o mês anterior tinha e o registro não.
+        atuais = {c.id for c in contas_ativas_de(comp)}
+        estado.definir_contas_do_mes(comp, atuais | {novo_id})
+        recado = f"Conta {novo_id} cadastrada e ativa em {comp.extenso}."
+    else:
+        recado = f"Conta {novo_id} cadastrada, fora de {comp.extenso}."
+    return _recado(voltar, guardado=(
+        recado + " Falta apontar a planilha base (modelo_base) antes da etapa 3."))
 
 
 def gerar_id_conta(pasta: str, subunidade: str = "") -> str:
@@ -2973,8 +3924,6 @@ def preparar_pastas_de_entrada() -> int:
             "PREPARAR no painel.\n\n"
             "Pode jogar tudo de uma vez: boleto, nota fiscal e demonstrativo.\n"
             "A automação identifica o que é cada um e monta na ordem certa.\n\n"
-            "Arquivo solto aqui na raiz também funciona — o painel mostra um\n"
-            "palpite de qual conta é, na aba Entrada manual.\n\n"
             "Nada aqui é apagado. Depois de publicado, o arquivo é movido para\n"
             "_processados/.\n",
             encoding="utf-8",

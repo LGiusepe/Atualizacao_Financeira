@@ -1,0 +1,60 @@
+{#
+  Formulário de conta nova (conta recorrente, no config/fornecedores.yaml).
+
+  Mora em duas telas — Configuração › Faturas ativas e a lista de Contas do
+  mês — e por isso é macro: duas cópias viravam dois formulários diferentes
+  na primeira vez que alguém mexesse num deles. `voltar_para` diz para onde a
+  gravação devolve ('lista' = Contas do mês; vazio = Faturas ativas).
+#}
+{% macro campos(competencia, pastas, formatos, voltar_para='') %}
+<form method="post" action="/configuracao/nova" class="campos">
+  <input type="hidden" name="competencia" value="{{ competencia }}">
+  <input type="hidden" name="voltar_para" value="{{ voltar_para }}">
+  <div>
+    <label for="nova-pasta-{{ voltar_para }}">Pasta no OneDrive *</label>
+    <input id="nova-pasta-{{ voltar_para }}" name="pasta" list="pastas-existentes-{{ voltar_para }}"
+           required style="width:15rem" autocomplete="off" placeholder="GOSAT TELECOM">
+    <datalist id="pastas-existentes-{{ voltar_para }}">
+      {% for p in pastas %}<option value="{{ p }}">{% endfor %}
+    </datalist>
+  </div>
+  <div>
+    <label for="nova-sub-{{ voltar_para }}">Sub-unidade</label>
+    <input id="nova-sub-{{ voltar_para }}" name="subunidade" style="width:11rem"
+           placeholder="cidade, linha ou serviço">
+  </div>
+  <div>
+    <label for="nova-apelido-{{ voltar_para }}">Nome na tela</label>
+    <input id="nova-apelido-{{ voltar_para }}" name="apelido" style="width:13rem"
+           placeholder="em branco = o da pasta">
+  </div>
+  <div>
+    <label for="nova-chave-{{ voltar_para }}">Fornecedor na planilha</label>
+    <input id="nova-chave-{{ voltar_para }}" name="chave_planilha" style="width:17rem"
+           placeholder="texto exato da coluna FORNECEDOR">
+  </div>
+  <div>
+    <label for="nova-formato-{{ voltar_para }}">Formato da pasta de mês</label>
+    <select id="nova-formato-{{ voltar_para }}" name="formato_mes">
+      {% for f in formatos %}<option value="{{ f }}">{{ f }}</option>{% endfor %}
+    </select>
+  </div>
+  <div>
+    <label for="nova-venc-{{ voltar_para }}">Dia do vencimento</label>
+    <input id="nova-venc-{{ voltar_para }}" name="vencimento_dia" type="number" min="1" max="31"
+           style="width:6rem">
+  </div>
+  <div>
+    <label for="nova-valor-{{ voltar_para }}">Valor aproximado</label>
+    <input id="nova-valor-{{ voltar_para }}" name="valor_estimado" inputmode="decimal"
+           style="width:8rem" placeholder="R$">
+  </div>
+  <div>
+    <label style="text-transform:none;font-size:.82rem">
+      <input type="checkbox" name="ativar_neste_mes" value="sim" checked>
+      Ativar em {{ competencia.nome_mes }}
+    </label>
+  </div>
+  <button class="principal" type="submit">Cadastrar</button>
+</form>
+{% endmacro %}

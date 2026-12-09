@@ -88,6 +88,27 @@
   Ordenadas pelo vencimento — o que vence antes vem primeiro.
 </p>
 
+{% set recado_ok = request.query_params.get('guardado', '') %}
+{% set recado_erro = request.query_params.get('erro', '') %}
+{% if recado_erro %}<div class="aviso perigo">{{ recado_erro }}</div>{% endif %}
+{% if recado_ok %}<div class="aviso"><span style="color:var(--ok);font-weight:600">✓ {{ recado_ok }}</span></div>{% endif %}
+
+{# Cadastro de conta nova direto da lista do mês. Grava no registro, então
+   só aparece para quem enxerga Faturas ativas — é a mesma permissão de lá. #}
+{% if 'faturas' in telas_visiveis and pastas is defined %}
+{% import "_conta_nova.html" as conta_nova %}
+<details class="cartao compacto" {{ 'open' if recado_erro }}>
+  <summary style="cursor:pointer;font-weight:600">+ Cadastrar conta nova</summary>
+  <p class="explica" style="margin:.7rem 0 .8rem">
+    Conta recorrente que entrou agora. Ela passa a valer em
+    {{ competencia.extenso }} e nos meses seguintes, até ser desmarcada em
+    Faturas ativas. Depois de cadastrar, aponte a planilha base rodando
+    <span class="mono">python scripts/gerar_registro_fornecedores.py</span>.
+  </p>
+  {{ conta_nova.campos(competencia, pastas, formatos, 'lista') }}
+</details>
+{% endif %}
+
 {% if not linhas %}
   <div class="cartao"><p class="vazio">Nenhuma conta ativa no registro.</p></div>
 {% else %}

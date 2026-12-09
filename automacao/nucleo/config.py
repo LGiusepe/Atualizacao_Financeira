@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
+from typing import Callable
 
 import yaml
 
@@ -24,8 +25,11 @@ from automacao.nucleo.modelos import (
     ConfigColeta,
     ConfigEmail,
     DadosAutorizacao,
+    ORDEM_ETAPAS_PADRAO,
+    Etapa,
     Pagante,
     normalizar,
+    so_digitos,
 )
 
 # automacao/nucleo/config.py -> automacao/nucleo -> automacao -> a raiz.
@@ -275,6 +279,17 @@ class Ambiente:
                     raizes.add(self.raiz_de(c).resolve())
         except Exception:  # noqa: BLE001 — registro ilegível não derruba a trava
             pass
+        # Destinos que não moram no registro — hoje, o caminho de OneDrive
+        # escolhido à mão numa compra não recorrente. Mesma razão da
+        # `raiz_onedrive`: o que a automação publica fora da árvore padrão
+        # precisa da mesma proteção explícita. Provedor que falha não tira
+        # nada do que já foi somado acima.
+        for provedor in _PROVEDORES_DE_RAIZ:
+            try:
+                for bruto in provedor():
+                    raizes.add(Path(os.path.expandvars(str(bruto))).resolve())
+            except Exception:  # noqa: BLE001
+                continue
         return tuple(raizes)
 
 
@@ -397,15 +412,67 @@ def ambiente() -> Ambiente:
     return carregar_ambiente()
 
 
+def etapas_ativas(ambiente_: Ambiente | None = None) -> list[Etapa]:
+    """
+    A ordem do pipeline sem as etapas desligadas no settings.yaml.
+
+    Hoje só a 8 desliga (`checklist.ativo: false`, pedido de 05/10/2026: a
+    planilha passou a ser marcada à mão). Desligada, ela some da trilha e a
+    conta fecha no e-mail — inclusive para `Processamento.concluido`, que é o
+    gatilho da limpeza da entrada. O código da etapa fica: religar é voltar a
+    chave para `true`.
+    """
+    amb = ambiente_ or ambiente()
+    desligadas = set()
+    if amb.checklist.get("ativo", True) is False:
+        desligadas.add(Etapa.CHECKLIST)
+    return [e for e in ORDEM_ETAPAS_PADRAO if e not in desligadas]
+
+
 @lru_cache(maxsize=1)
 def contas() -> tuple[Conta, ...]:
     return tuple(carregar_contas())
 
 
+#: Quem sabe montar uma `Conta` que não mora no registro — hoje, o
+#: lançamento não recorrente (`nr-<n>`, em `orcamento/processo.py`). Quem cria
+#: esse tipo de conta se registra aqui ao ser importado: o núcleo não importa
+#: os outros pacotes, então a seta continua apontando para cá.
+_PROVEDORES_DE_CONTA: list[Callable[[str], Conta | None]] = []
+
+
+def registrar_provedor_de_conta(provedor: Callable[[str], Conta | None]) -> None:
+    if provedor not in _PROVEDORES_DE_CONTA:
+        _PROVEDORES_DE_CONTA.append(provedor)
+
+
+#: Quem sabe de pastas de arquivo do processo que não estão no registro e
+#: por isso precisam entrar em `raizes_de_producao` — a lista do que nunca se
+#: apaga. Mesmo arranjo do provedor de contas: quem cria se registra.
+_PROVEDORES_DE_RAIZ: list[Callable[[], object]] = []
+
+
+def registrar_provedor_de_raizes(provedor: Callable[[], object]) -> None:
+    if provedor not in _PROVEDORES_DE_RAIZ:
+        _PROVEDORES_DE_RAIZ.append(provedor)
+
+
 def conta_por_id(conta_id: str) -> Conta:
+    """
+    A conta do registro com este id — ou, fora dele, a de um provedor.
+
+    É por aqui que a tela da conta, o upload e o orquestrador chegam à conta,
+    então uma conta de provedor percorre as mesmas etapas sem código à parte.
+    Ela NÃO entra em `contas()`: a lista do mês, a previsão e a limpeza
+    mensal continuam enxergando só o registro.
+    """
     for c in contas():
         if c.id == conta_id:
             return c
+    for provedor in _PROVEDORES_DE_CONTA:
+        achada = provedor(conta_id)
+        if achada is not None:
+            return achada
     raise KeyError(f"conta desconhecida: {conta_id!r}")
 
 
@@ -504,6 +571,19 @@ def pagante_por_nome(nome: str | None) -> Pagante | None:
         if alvo in {_chave_de_nome(p.nome), _chave_de_nome(p.nome_na_planilha)}:
             return p
     return None
+
+
+def beneficiario_por_cnpj(cnpj: str | None) -> Beneficiario | None:
+    """
+    Pelo número, com ou sem pontuação: `11.222.333/0001-81` e `11222333000181`
+    são o mesmo CNPJ. Vale também para CPF (11 dígitos) — há beneficiário
+    pessoa física, e o número dele mora no mesmo campo `cnpj`. Só compara
+    número inteiro: pedaço de número casaria com a empresa errada.
+    """
+    alvo = so_digitos(cnpj)
+    if len(alvo) not in (11, 14):
+        return None
+    return next((b for b in beneficiarios() if so_digitos(b.cnpj) == alvo), None)
 
 
 def beneficiario_por_nome(nome: str | None) -> Beneficiario | None:

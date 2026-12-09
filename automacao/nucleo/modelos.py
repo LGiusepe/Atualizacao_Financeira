@@ -196,6 +196,10 @@ class DadosAutorizacao:
     pgto_previsto: str | None = None
     # Pode conter {competencia_extenso}, {mes_anterior_extenso}, {cidade}.
     descricao: str | None = None
+    #: "...1234" — os 4 últimos do cartão (J42, ao lado do rótulo "Cartão"
+    #: em I42). Só o modelo de compra não recorrente tem esse campo; nas
+    #: contas do registro fica vazio e a célula não é tocada.
+    cartao: str | None = None
 
     @classmethod
     def de_dict(cls, dados: dict | None) -> DadosAutorizacao:
@@ -384,6 +388,11 @@ class Conta:
     # Textos da coluna FORNECEDOR na planilha CONTAS E ACESSOS.
     chaves_planilha: list[str] = field(default_factory=list)
     observacao: str = ""
+    #: Conta montada a partir de um lançamento não recorrente (id `nr-<n>`),
+    #: e não lida do registro. Não entra em nenhuma lista de contas do mês nem
+    #: no checklist CONTAS E ACESSOS; só existe para o lançamento passar pelas
+    #: mesmas etapas — documentos, autorização, PDF, publicação, e-mail.
+    nao_recorrente: bool = False
 
     @property
     def rotulo(self) -> str:
@@ -559,6 +568,9 @@ class Processamento:
     beneficiario: str | None = None
     meio_pgto: str | None = None
     forma_pgto: str | None = None
+    #: F29 (NATUREZA 1) e H29 (NATUREZA 2) escolhidas na etapa 3.
+    centro_custo: str | None = None
+    natureza: str | None = None
     pdf_final: Path | None = None
     xlsx: Path | None = None
     email_enviado: bool = False
@@ -575,9 +587,14 @@ class Processamento:
 
     @property
     def concluido(self) -> bool:
+        # Só as etapas ligadas: com o checklist desligado no settings.yaml, a
+        # 8 fica pendente para sempre e nenhuma conta fecharia. Import local
+        # porque config importa este módulo.
+        from automacao.nucleo.config import etapas_ativas
+
         return all(
             self.situacao_de(e) in (Situacao.OK, Situacao.ATENCAO, Situacao.PULADO)
-            for e in Etapa
+            for e in etapas_ativas()
         )
 
     @property

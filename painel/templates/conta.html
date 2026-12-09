@@ -11,7 +11,12 @@
 {% set painel_desatualizado = sugestao is not mapping or 'valor' not in sugestao %}
 
 <p class="sub" style="margin-bottom:.4rem">
-  <a href="/?competencia={{ competencia }}">&larr; Contas do mês</a>
+  {% if conta.nao_recorrente | default(false) %}
+    {# Compra não recorrente: veio do lançamento, e é para lá que se volta. #}
+    <a href="/lancamentos/{{ conta.id[3:] }}?competencia={{ competencia }}">&larr; Lançamento não recorrente</a>
+  {% else %}
+    <a href="/?competencia={{ competencia }}">&larr; Contas Fixas</a>
+  {% endif %}
 </p>
 
 {% if painel_desatualizado %}
@@ -375,6 +380,42 @@ O arquivo sai da pasta da competência e não fica cópia. Para trazer de volta,
           </select>
         </div>
 
+        {# ---- NATUREZA 1 e 2 (F29 e H29): obrigatórias desde 25/11/2026 ----
+           Sem escolha, a célula ficava com o que o modelo trazia. A lista se
+           edita em Configuração › Naturezas. #}
+        {% import "_natureza_campos.html" as natureza %}
+        {% set s_n1 = sugestao.get('centro_custo') or '' %}
+        {% set s_n2 = sugestao.get('natureza') or '' %}
+        {% set da_conta = sugestao.get('natureza_padrao') or (none, none) %}
+        <div class="linha-natureza">
+          {{ natureza.campos(NATUREZAS, s_n1, s_n2) }}
+          <span class="origem-campo" style="max-width:none;flex-basis:100%">
+            {%- if conta.nao_recorrente -%}
+              da compra — trocar aqui troca também no lançamento
+            {%- elif (s_n1, s_n2) == (da_conta[0] or '', da_conta[1] or '') and s_n1 -%}
+              do cadastro da conta
+            {%- elif s_n1 or s_n2 -%}
+              escolhida para este mês · na conta: {{ da_conta[0] or '—' }} / {{ da_conta[1] or '—' }}
+            {%- else -%}
+              <strong>a conta não tem natureza</strong> — escolha as duas para gerar
+            {%- endif -%}
+          </span>
+          {% if not conta.nao_recorrente %}
+            <label class="marca-padrao">
+              <input type="checkbox" name="natureza_padrao" value="sim" class="interruptor" checked>
+              usar nos próximos meses desta conta
+            </label>
+          {% endif %}
+        </div>
+        <style>
+          .linha-natureza{flex-basis:100%;display:flex;gap:.4rem .8rem;flex-wrap:wrap;align-items:flex-end}
+          .linha-natureza .campo-natureza{flex:1 1 18rem;min-width:0}
+          .linha-natureza .campo-natureza select{width:100%}
+          .linha-natureza .marca-padrao{display:inline-flex;gap:.45rem;align-items:center;
+            text-transform:none;letter-spacing:0;font-size:.82rem;color:var(--texto);margin:0}
+        </style>
+        {{ natureza.script() }}
+
         {# O campo OBSERVAÇÕES (A32) ocupa a linha inteira: é texto corrido. #}
         {% set s_desc = sugestao.get('descricao') %}
         <div style="flex-basis:100%">
@@ -446,7 +487,8 @@ O arquivo sai da pasta da competência e não fica cópia. Para trazer de volta,
           <strong>O botão despacha na hora</strong>, direto pelo Outlook — não
           passa por Rascunhos e não há como cancelar depois.
         {% else %}
-          O Outlook salva em <em>Rascunhos</em>; quem clica em enviar é você.
+          O rascunho aparece em <em>Rascunhos</em> do Outlook novo em até
+          2 minutos; quem clica em enviar é você, <strong>por lá</strong>.
         {% endif %}
       </p>
       {% if proc.email_enviado and not proc.enviado_por_fora %}
@@ -480,6 +522,13 @@ O arquivo sai da pasta da competência e não fica cópia. Para trazer de volta,
 
         <label for="email_corpo">Mensagem</label>
         <textarea id="email_corpo" name="email_corpo" rows="9">{{ e.get('corpo', '') }}</textarea>
+        {% if e.get('assinatura') and (e.get('assinatura').dados | default({})).get('html') %}
+          <div class="dica-campo">
+            No Outlook, as linhas da assinatura saem formatadas, com logo e ícones,
+            como na <a href="/configuracao/email?competencia={{ competencia }}">prévia de Configuração › E-mail</a>.
+            Se você apagar a assinatura daqui, o e-mail sai sem ela.
+          </div>
+        {% endif %}
 
         {% if e.get('anexo') %}
           <div class="dica-campo">

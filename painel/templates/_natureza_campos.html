@@ -1,0 +1,79 @@
+{#
+  NATUREZA 1 / SUB OPERAÇÃO (F29) e NATUREZA 2 / DESCRIÇÃO (H29) — o par de
+  listas que a autorização exige, o mesmo no lançamento avulso e na etapa 3.
+
+  `opcoes` é {natureza 1: [natureza 2, …]} (naturezas.opcoes()). O invólucro
+  usa display:contents: os dois campos entram direto na grade ou na linha do
+  formulário de quem chama, sem caixa a mais.
+
+  Valor gravado que não está na lista (conta antiga com "Software" escrito à
+  mão) aparece como está, marcado "fora da lista" — trocar sozinho seria
+  mudar o que está em operação sem ninguém pedir.
+#}
+{% macro campos(opcoes, n1='', n2='', sufixo='', obrigatorio=true) %}
+{% set n1 = n1 or '' %}{% set n2 = n2 or '' %}
+{% set nomes = opcoes.keys() | list %}
+<div data-par-natureza style="display:contents">
+  <div class="campo-natureza">
+    <label for="natureza1{{ sufixo }}">Natureza 1 / sub operação (F29)</label>
+    <select id="natureza1{{ sufixo }}" name="natureza1" data-natureza1 {{ 'required' if obrigatorio }}>
+      <option value="" {{ 'selected' if not n1 }}>— escolha —</option>
+      {% for nome in nomes %}
+        <option value="{{ nome }}" {{ 'selected' if nome == n1 }}>{{ nome }}</option>
+      {% endfor %}
+      {% if n1 and n1 not in nomes %}
+        <option value="{{ n1 }}" selected>{{ n1 }} (fora da lista)</option>
+      {% endif %}
+    </select>
+  </div>
+  <div class="campo-natureza">
+    <label for="natureza2{{ sufixo }}">Natureza 2 / descrição (H29)</label>
+    <select id="natureza2{{ sufixo }}" name="natureza2" data-natureza2
+            data-opcoes='{{ opcoes | tojson }}' {{ 'required' if obrigatorio }}>
+      <option value="" {{ 'selected' if not n2 }}>— escolha a natureza 1 —</option>
+      {# Sem JavaScript, todas as listas, agrupadas; com ele, só a do grupo. #}
+      {% for nome, itens in opcoes.items() %}
+        <optgroup label="{{ nome }}">
+          {% for i in itens %}<option value="{{ i }}" {{ 'selected' if i == n2 and nome == n1 }}>{{ i }}</option>{% endfor %}
+        </optgroup>
+      {% endfor %}
+      {% if n2 and (n1 not in nomes or n2 not in opcoes[n1]) %}
+        <option value="{{ n2 }}" selected>{{ n2 }} (fora da lista)</option>
+      {% endif %}
+    </select>
+  </div>
+</div>
+{% endmacro %}
+
+{% macro script() %}
+<script>
+/* Natureza 2 depende da 1, como a lista suspensa do próprio modelo (H29 usa
+   INDIRECT sobre F29). Trocar a natureza 1 refaz a lista da 2; o valor que já
+   estava fica só se existir no grupo novo. */
+(function () {
+  document.querySelectorAll('[data-par-natureza]').forEach(function (par) {
+    const n1 = par.querySelector('[data-natureza1]');
+    const n2 = par.querySelector('[data-natureza2]');
+    if (!n1 || !n2 || n2.dataset.ligado) return;
+    n2.dataset.ligado = '1';
+    let opcoes = {};
+    try { opcoes = JSON.parse(n2.dataset.opcoes || '{}'); } catch (e) { return; }
+
+    function montar(manterAtual) {
+      const grupo = opcoes[n1.value];
+      if (!grupo) return;  // natureza 1 vazia ou fora da lista: fica tudo
+      const atual = n2.value;
+      n2.innerHTML = '';
+      n2.add(new Option('— escolha —', ''));
+      grupo.forEach(function (i) { n2.add(new Option(i, i)); });
+      if (atual && grupo.indexOf(atual) < 0 && manterAtual) {
+        n2.add(new Option(atual + ' (fora da lista)', atual));
+      }
+      n2.value = (grupo.indexOf(atual) >= 0 || manterAtual) ? atual : '';
+    }
+    n1.addEventListener('change', function () { montar(false); });
+    montar(true);
+  });
+})();
+</script>
+{% endmacro %}

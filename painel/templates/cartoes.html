@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block titulo %}Cartões{% endblock %}
+
+{% block conteudo %}
+<style>
+  .linha-cartao{display:grid;grid-template-columns:minmax(10rem,2fr) 8rem auto auto;
+    gap:.6rem;align-items:end;padding:.6rem 0;border-bottom:1px solid var(--borda)}
+  .linha-cartao:last-child{border-bottom:0}
+  .linha-cartao input{width:100%;box-sizing:border-box}
+  .linha-cartao.inativo input{color:var(--suave)}
+  @media (max-width:760px){.linha-cartao{grid-template-columns:1fr 1fr}}
+</style>
+
+<h1>Cartões</h1>
+<p class="sub">
+  O cartão só identifica a compra no lançamento e na autorização. Em que mês
+  cai a 1ª parcela quem diz é o <strong>vencimento da autorização</strong>,
+  informado em cada lançamento. Guarde só o apelido ou os 4 últimos números,
+  nunca o número inteiro.
+</p>
+{% if erro | default('') %}<div class="aviso perigo">{{ erro }}</div>{% endif %}
+{% if guardado | default('') %}
+  <div class="aviso"><span style="color:var(--ok);font-weight:600">✓ {{ guardado }}</span></div>
+{% endif %}
+
+<div class="cartao">
+  {% for c in lista %}
+  <form method="post" action="/configuracao/cartoes/salvar" class="linha-cartao {{ 'inativo' if not c.ativo }}">
+    <input type="hidden" name="competencia" value="{{ competencia }}">
+    <input type="hidden" name="id_" value="{{ c.id }}">
+    <div><label>Apelido</label><input name="apelido" value="{{ c.apelido }}" maxlength="60"></div>
+    <div><label>4 últimos</label><input name="final" value="{{ c.final }}" inputmode="numeric" maxlength="4" pattern="\d{4}"></div>
+    <button type="submit">Salvar</button>
+    <button type="submit" formaction="/configuracao/cartoes/{{ c.id }}/ativo" name="ativo"
+            value="{{ '0' if c.ativo else '1' }}" class="{{ 'remover' if c.ativo }}"
+            title="{{ em_uso.get(c.id, 0) }} lançamento(s) ativo(s) usam este cartão">
+      {{ 'Desativar' if c.ativo else 'Reativar' }}</button>
+  </form>
+  {% else %}
+    <p class="vazio">Nenhum cartão cadastrado.</p>
+  {% endfor %}
+</div>
+
+<h2>Novo cartão</h2>
+<form method="post" action="/configuracao/cartoes/salvar" class="cartao linha-cartao">
+  <input type="hidden" name="competencia" value="{{ competencia }}">
+  <div><label for="n-apelido">Apelido</label><input id="n-apelido" name="apelido" maxlength="60" placeholder="ex.: Corporativo T.I."></div>
+  <div><label for="n-final">4 últimos</label><input id="n-final" name="final" inputmode="numeric" maxlength="4" pattern="\d{4}"></div>
+  <button class="principal" type="submit">Cadastrar</button>
+</form>
+{% endblock %}

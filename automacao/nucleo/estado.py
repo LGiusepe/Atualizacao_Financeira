@@ -49,6 +49,9 @@ CREATE TABLE IF NOT EXISTS processamento (
     beneficiario    TEXT,
     meio_pgto       TEXT,
     forma_pgto      TEXT,
+    -- F29 e H29 (NATUREZA 1 e 2) escolhidas na etapa 3.
+    centro_custo    TEXT,
+    natureza        TEXT,
     xlsx            TEXT,
     pdf_final       TEXT,
     email_enviado   INTEGER NOT NULL DEFAULT 0,
@@ -145,6 +148,9 @@ COLUNAS_NOVAS = {
         "beneficiario": "TEXT",
         "meio_pgto": "TEXT",
         "forma_pgto": "TEXT",
+        # 25/11/2026: naturezas obrigatórias ao preencher a autorização.
+        "centro_custo": "TEXT",
+        "natureza": "TEXT",
     },
 }
 
@@ -228,6 +234,8 @@ def salvar_dados(
     beneficiario: str | None = None,
     meio_pgto: str | None = None,
     forma_pgto: str | None = None,
+    centro_custo: str | None = None,
+    natureza: str | None = None,
     xlsx: Path | None = None,
     pdf_final: Path | None = None,
     email_enviado: bool | None = None,
@@ -242,6 +250,8 @@ def salvar_dados(
         "beneficiario": beneficiario,
         "meio_pgto": meio_pgto,
         "forma_pgto": forma_pgto,
+        "centro_custo": centro_custo,
+        "natureza": natureza,
         "xlsx": str(xlsx) if xlsx else None,
         "pdf_final": str(pdf_final) if pdf_final else None,
         "email_enviado": int(email_enviado) if email_enviado is not None else None,
@@ -483,6 +493,8 @@ def carregar(conta_id: str, competencia: Competencia) -> Processamento:
             proc.beneficiario = linha["beneficiario"]
             proc.meio_pgto = linha["meio_pgto"]
             proc.forma_pgto = linha["forma_pgto"]
+            proc.centro_custo = linha["centro_custo"]
+            proc.natureza = linha["natureza"]
             proc.xlsx = Path(linha["xlsx"]) if linha["xlsx"] else None
             proc.pdf_final = Path(linha["pdf_final"]) if linha["pdf_final"] else None
             proc.email_enviado = bool(linha["email_enviado"])
@@ -527,6 +539,23 @@ def carregar(conta_id: str, competencia: Competencia) -> Processamento:
             )
 
     return proc
+
+
+def naturezas_do_mes(competencia: Competencia) -> dict[str, tuple[str | None, str | None]]:
+    """
+    conta_id → (natureza 1, natureza 2) escolhidas na etapa 3 deste mês.
+
+    Consulta leve para o relatório: a previsão só carrega o processamento
+    até o mês corrente, e uma autorização gerada adiantada (fatura de
+    dezembro que chegou em novembro) ficaria com a natureza da conta.
+    """
+    with conexao() as con:
+        linhas = con.execute(
+            "SELECT conta_id, centro_custo, natureza FROM processamento "
+            "WHERE competencia = ? AND (centro_custo IS NOT NULL OR natureza IS NOT NULL)",
+            (str(competencia),),
+        ).fetchall()
+    return {l["conta_id"]: (l["centro_custo"], l["natureza"]) for l in linhas}
 
 
 def carregar_competencia(competencia: Competencia) -> dict[str, Processamento]:
@@ -653,6 +682,59 @@ def contas_do_mes(competencia: Competencia) -> set[str] | None:
             (str(competencia),),
         ).fetchall()
     return {l["conta_id"] for l in linhas} if linhas else None
+
+
+def contas_herdadas(competencia: Competencia) -> tuple[set[str] | None, Competencia | None]:
+    """
+    O conjunto que vale para `competencia` e de que mês ele veio.
+
+    Mês configurado devolve o próprio conjunto. Mês nunca configurado herda
+    o do último mês configurado ANTES dele — o mês novo nasce espelhando as
+    recorrentes do anterior, sem ninguém precisar copiar mês a mês (pedido
+    de 25/11/2026). Antes, mês novo voltava ao `ativo` do registro e perdia
+    tudo o que tinha sido ligado ou desligado no mês anterior.
+
+    A herança é calculada, não gravada: enquanto o mês novo não for salvo na
+    Configuração, mexer no mês anterior reflete nele também. Salvou, fixou.
+
+    `(None, None)` = nenhum mês configurado até aqui; vale o registro.
+    """
+    with conexao() as con:
+        linha = con.execute(
+            "SELECT MAX(competencia) AS competencia FROM conta_do_mes "
+            "WHERE competencia <= ? AND ativa = 1",
+            (str(competencia),),
+        ).fetchone()
+    if linha is None or linha["competencia"] is None:
+        return None, None
+    origem = Competencia.de_texto(linha["competencia"])
+    return contas_do_mes(origem), origem
+
+
+def fixar_mes_herdado(competencia: Competencia) -> Competencia | None:
+    """
+    Grava em `competencia` o conjunto herdado, se o mês ainda não tem o seu.
+
+    Devolve o mês de onde a lista veio, ou None se não havia nada a fazer
+    (mês já configurado, ou nenhum mês configurado antes dele).
+
+    Pedido de 07/12/2026: o mês novo nasce do anterior sem ninguém precisar
+    abrir Faturas ativas para "salvar" ou "copiar". A herança já existia, mas
+    só calculada: enquanto o mês não fosse salvo, mexer no anterior mudava
+    este também — inclusive depois de ele ter começado e de as contas terem
+    andado. Por isso o painel chama esta função para o mês CORRENTE: no dia
+    em que o mês começa, o conjunto fica fixo. Os meses futuros continuam
+    só calculados e acompanham o atual até chegarem.
+    """
+    if contas_do_mes(competencia) is not None:
+        return None
+    herdadas, origem = contas_herdadas(competencia)
+    if not herdadas or origem is None:
+        return None
+    definir_contas_do_mes(competencia, herdadas)
+    log.info("competência %s: gerada a partir de %s (%d conta(s))",
+             competencia, origem, len(herdadas))
+    return origem
 
 
 def competencias_da_conta(conta_id: str) -> list[Competencia]:

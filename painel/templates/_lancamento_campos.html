@@ -1,0 +1,293 @@
+{#
+  Campos do lançamento não recorrente — os mesmos na tela de novo e na de
+  edição, para as duas nunca divergirem. `l` é o lançamento sendo editado, ou
+  None quando é novo.
+#}
+{% macro estilos() %}
+<style>
+  .campos-lanc{display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));
+    gap:.8rem 1rem;align-items:end}
+  .campos-lanc .largo{grid-column:1/-1}
+  .campos-lanc input,.campos-lanc select{width:100%;box-sizing:border-box}
+  .campos-lanc [hidden]{display:none}
+  .previa-parcelas{margin-top:.8rem;padding:.55rem .75rem;border-radius:7px;
+    background:var(--acento-fraco);font-size:.86rem}
+  .previa-parcelas:empty{display:none}
+
+  /* Beneficiário: um campo só, que entende CNPJ/CPF ou nome. O estado embaixo
+     diz na hora se ele já existe; o cadastro novo só abre quando não existe. */
+  .estado-benef{margin-top:.35rem;font-size:.82rem;min-height:1.1rem}
+  .estado-benef.ok{color:var(--ok);font-weight:600}
+  .estado-benef.atencao{color:var(--atencao);font-weight:600}
+  .estado-benef.pendente{color:var(--suave)}
+  .linha-benef{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+  .linha-benef input{flex:1 1 18rem}
+  .novo-benef{margin:.7rem 0 0;padding:.75rem .9rem .9rem;border:1px dashed var(--atencao);
+    border-radius:8px;background:var(--atencao-fraco)}
+  .novo-benef legend{font-size:.8rem;font-weight:650;padding:0 .3rem}
+  .novo-benef .grade{display:grid;grid-template-columns:repeat(auto-fit,minmax(10rem,1fr));gap:.6rem .8rem}
+  .novo-benef .grade .dois{grid-column:span 2}
+  @media (max-width:560px){.novo-benef .grade .dois{grid-column:auto}}
+  .novo-benef[hidden]{display:none}
+</style>
+{% endmacro %}
+
+{% import "_natureza_campos.html" as natureza %}
+{% macro campos(l, cartoes, cartoes_todos, reservas_ativas, reservas_todas, FORMAS, MAXIMO_PARCELAS, BENEFICIARIOS, PAGANTES, hoje, NATUREZAS=none) %}
+<div class="campos-lanc" data-lancamento>
+  <div class="largo">
+    <label for="descricao">O que foi comprado ou consertado</label>
+    <input id="descricao" name="descricao" required maxlength="300"
+           value="{{ l.descricao if l else '' }}"
+           placeholder="ex.: troca do conversor de fibra queimado">
+  </div>
+  {#
+    Quem recebe. Um campo só, em vez de perguntar antes "já existe?": o CNPJ
+    responde sozinho. Digitou o número (com ou sem pontuação) e ele está no
+    cadastro — o nome aparece embaixo. Não está — abre o cadastro ali mesmo.
+    A lista continua: começar a digitar o nome mostra as sugestões.
+
+    Quem decide de verdade é o servidor (`_resolver_beneficiario` no app.py);
+    isto aqui só antecipa a resposta para a pessoa não descobrir no erro.
+  #}
+  <div class="largo" data-benef>
+    <label for="beneficiario_busca">Beneficiário — digite o CNPJ (ou CPF) ou escolha na lista</label>
+    <div class="linha-benef">
+      <input id="beneficiario_busca" name="beneficiario_busca" list="lista-beneficiarios"
+             value="{{ l.beneficiario if l else '' }}" autocomplete="off"
+             placeholder="00.000.000/0000-00, só os números, ou o nome">
+      <button type="button" class="discreto" data-benef-abrir>Não está na lista? Cadastrar</button>
+    </div>
+    <datalist id="lista-beneficiarios">
+      {% for b in BENEFICIARIOS %}<option value="{{ b.nome }}{{ ' — ' ~ b.cnpj if b.cnpj }}" data-nome="{{ b.nome }}" data-doc="{{ (b.cnpj or '') | replace('.', '') | replace('/', '') | replace('-', '') | replace(' ', '') }}">{% endfor %}
+    </datalist>
+    <div class="estado-benef" data-benef-estado aria-live="polite"></div>
+
+    <fieldset class="novo-benef" data-benef-novo hidden>
+      <legend>Cadastrar beneficiário novo</legend>
+      <input type="hidden" name="benef_novo" value="" data-benef-flag>
+      <p style="margin:0 0 .6rem;font-size:.8rem;color:var(--suave)">
+        Vai para o mesmo cadastro de Configuração › Beneficiários, e daí para a
+        autorização (CNPJ e dados bancários). Só é gravado junto com o lançamento.
+      </p>
+      <div class="grade">
+        <div class="dois"><label for="novo_nome">Razão social / nome *</label>
+          <input id="novo_nome" name="novo_nome" maxlength="200"></div>
+        <div><label for="novo_cnpj">CNPJ ou CPF *</label>
+          <input id="novo_cnpj" name="novo_cnpj" inputmode="numeric" maxlength="20"></div>
+        <div><label for="novo_contato">Contato</label><input id="novo_contato" name="novo_contato" maxlength="120"></div>
+        <div><label for="novo_telefone">Telefone</label><input id="novo_telefone" name="novo_telefone" maxlength="40"></div>
+        <div><label for="novo_banco">Banco</label><input id="novo_banco" name="novo_banco" maxlength="80"></div>
+        <div><label for="novo_agencia">Agência</label><input id="novo_agencia" name="novo_agencia" maxlength="20"></div>
+        <div><label for="novo_conta">Conta</label><input id="novo_conta" name="novo_conta" maxlength="30"></div>
+      </div>
+    </fieldset>
+  </div>
+  <div>
+    <label for="valor">Valor total (R$)</label>
+    <input id="valor" name="valor" required inputmode="decimal"
+           value="{{ ('%.2f' | format(l.valor)).replace('.', ',') if l else '' }}"
+           placeholder="0,00">
+  </div>
+  <div>
+    <label for="data_compra">Data da compra</label>
+    <input id="data_compra" name="data_compra" type="date" required
+           value="{{ (l.data_compra if l else hoje).isoformat() }}">
+  </div>
+  <div>
+    <label for="forma">Forma de pagamento</label>
+    <select id="forma" name="forma">
+      {% for chave, rotulo in FORMAS.items() %}
+        <option value="{{ chave }}" {{ 'selected' if (l and l.forma == chave) or (not l and chave == 'boleto') }}>{{ rotulo }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div data-so-cartao>
+    <label for="cartao_id">Cartão</label>
+    <select id="cartao_id" name="cartao_id">
+      <option value="">— escolha —</option>
+      {% for c in cartoes %}
+        <option value="{{ c.id }}" {{ 'selected' if l and l.cartao_id == c.id }}>{{ c.rotulo }}</option>
+      {% endfor %}
+      {# Cartão desativado que este lançamento ainda usa: continua na lista,
+         senão salvar a edição trocaria o cartão sem ninguém pedir. #}
+      {% if l and l.cartao_id and l.cartao_id not in (cartoes | map(attribute='id') | list) and cartoes_todos.get(l.cartao_id) %}
+        {% set c = cartoes_todos[l.cartao_id] %}
+        <option value="{{ c.id }}" selected>{{ c.rotulo }} (desativado)</option>
+      {% endif %}
+    </select>
+  </div>
+  <div>
+    <label for="parcelas">Parcelas</label>
+    <input id="parcelas" name="parcelas" type="number" min="1" max="{{ MAXIMO_PARCELAS }}"
+           value="{{ l.parcelas if l else 1 }}">
+  </div>
+  <div>
+    <label for="vencimento" title="A 1ª parcela cai no mês deste vencimento. Em branco, no mês da compra.">Vencimento da autorização</label>
+    <input id="vencimento" name="vencimento" type="date"
+           value="{{ l.vencimento.isoformat() if l and l.vencimento else '' }}">
+  </div>
+  <div>
+    <label for="reserva_id">Usa alguma reserva?</label>
+    <select id="reserva_id" name="reserva_id">
+      <option value="">— não, é gasto avulso —</option>
+      {% for r in reservas_ativas %}
+        <option value="{{ r.id }}" {{ 'selected' if l and l.reserva_id == r.id }}>{{ r.descricao }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div>
+    <label for="pagante">Pagante</label>
+    <select id="pagante" name="pagante">
+      <option value="">— definir depois —</option>
+      {% for p in PAGANTES %}
+        <option value="{{ p.nome }}" {{ 'selected' if l and l.pagante == p.nome }}>{{ p.nome }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  {# Vão para F29 e H29 da autorização e para o relatório. A lista se edita
+     em Configuração › Naturezas. #}
+  {% if NATUREZAS is not none %}
+    {{ natureza.campos(NATUREZAS, l.natureza1 if l else '', l.natureza2 if l else '') }}
+  {% endif %}
+  <div class="largo">
+    <label for="observacao">Observação</label>
+    <input id="observacao" name="observacao" maxlength="500"
+           value="{{ l.observacao if l else '' }}">
+  </div>
+</div>
+<div class="previa-parcelas" data-previa aria-live="polite"></div>
+{% endmacro %}
+
+{% macro script() %}
+<script>
+/* Mostra a escolha do cartão só quando a forma é cartão, e antecipa em que
+   mês cai a 1ª parcela: o do vencimento, ou o da compra sem vencimento. A
+   conta de verdade é a do servidor (primeira_competencia_de); isto é só para
+   a pessoa conferir antes de gravar. */
+(function () {
+  const raiz = document.querySelector('[data-lancamento]');
+  if (!raiz) return;
+  const $ = id => document.getElementById(id);
+  const meses = ['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
+  const previa = document.querySelector('[data-previa]');
+
+  function centavos(texto) {
+    let t = (texto || '').replace('R$', '').trim();
+    if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+    const n = Number(t);
+    return Number.isFinite(n) ? Math.round(n * 100) : NaN;
+  }
+  function reais(c) {
+    return 'R$ ' + (c / 100).toLocaleString('pt-BR', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  }
+  function primeiraParcela() {
+    const data = $('vencimento').value || $('data_compra').value;
+    if (!data) return null;
+    const d = new Date(data + 'T12:00');
+    return d.getFullYear() * 12 + d.getMonth();
+  }
+  function atualizar() {
+    const cartao = $('forma').value === 'cartao';
+    raiz.querySelectorAll('[data-so-cartao]').forEach(e => e.hidden = !cartao);
+    const total = centavos($('valor').value);
+    const n = Math.max(1, parseInt($('parcelas').value || '1', 10));
+    const m = primeiraParcela();
+    if (!Number.isFinite(total) || total <= 0 || m === null) { previa.textContent = ''; return; }
+    const base = Math.floor(total / n), resto = total - base * n;
+    const nome = x => meses[x % 12] + '/' + Math.floor(x / 12);
+    const origem = $('vencimento').value ? '' : ' (sem vencimento: conta o mês da compra)';
+    previa.textContent = (n === 1
+      ? `À vista: ${reais(total)} em ${nome(m)}.`
+      : `${n}x — 1ª de ${reais(base + resto)}` + (resto ? `, demais de ${reais(base)}` : '') +
+        `. De ${nome(m)} a ${nome(m + n - 1)}.`) + origem;
+  }
+  raiz.addEventListener('input', atualizar);
+  raiz.addEventListener('change', atualizar);
+  atualizar();
+})();
+
+/* Beneficiário: diz na hora se o CNPJ/CPF ou o nome já está no cadastro, e
+   abre o cadastro novo quando não está. */
+(function () {
+  const bloco = document.querySelector('[data-benef]');
+  if (!bloco) return;
+  const busca = document.getElementById('beneficiario_busca');
+  const estado = bloco.querySelector('[data-benef-estado]');
+  const novo = bloco.querySelector('[data-benef-novo]');
+  const flag = bloco.querySelector('[data-benef-flag]');
+  const nome = document.getElementById('novo_nome');
+  const doc = document.getElementById('novo_cnpj');
+  const opcoes = [...document.querySelectorAll('#lista-beneficiarios option')]
+    .map(o => ({rotulo: o.value, nome: o.dataset.nome, doc: o.dataset.doc}));
+
+  const digitos = t => (t || '').replace(/\D/g, '');
+  const chave = t => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  function formatar(d) {
+    if (d.length === 14) return `${d.slice(0,2)}.${d.slice(2,5)}.${d.slice(5,8)}/${d.slice(8,12)}-${d.slice(12)}`;
+    if (d.length === 11) return `${d.slice(0,3)}.${d.slice(3,6)}.${d.slice(6,9)}-${d.slice(9)}`;
+    return d;
+  }
+  function cnpjConfere(d) {
+    if (d.length !== 14 || /^(\d)\1+$/.test(d)) return false;
+    for (const n of [12, 13]) {
+      let soma = 0;
+      for (let i = 0; i < n; i++) soma += +d[i] * [6,5,4,3,2,9,8,7,6,5,4,3,2].slice(13 - n)[i];
+      const dv = soma % 11 < 2 ? 0 : 11 - soma % 11;
+      if (dv !== +d[n]) return false;
+    }
+    return true;
+  }
+  function dizer(texto, tom) { estado.textContent = texto; estado.className = 'estado-benef ' + (tom || ''); }
+  function mostrarNovo(sim, preset) {
+    novo.hidden = !sim;
+    flag.value = sim ? '1' : '';
+    nome.required = sim;
+    doc.required = sim;
+    if (sim && preset) {
+      if (preset.nome && !nome.value) nome.value = preset.nome;
+      // O número segue sempre o que está na busca: trocar o CNPJ lá em cima
+      // e o cadastro ficar com o anterior gravaria a empresa com o número errado.
+      if (preset.doc) doc.value = preset.doc;
+    }
+  }
+  function avaliar() {
+    const t = busca.value.trim();
+    if (!t) { dizer('Pode ficar em branco e ser definido depois.', 'pendente'); mostrarNovo(false); return; }
+    const d = digitos(t);
+    let achado = opcoes.find(o => o.rotulo === t || chave(o.nome) === chave(t));
+    if (!achado && (d.length === 14 || d.length === 11)) achado = opcoes.find(o => o.doc === d);
+    if (achado) {
+      dizer('✓ Já cadastrado: ' + achado.nome + (achado.doc ? ' — ' + formatar(achado.doc) : ''), 'ok');
+      mostrarNovo(false);
+      return;
+    }
+    if (/^[\d.\/\-\s]+$/.test(t)) {
+      if (d.length !== 14 && d.length !== 11) {
+        dizer(`${d.length} dígito(s) — CNPJ tem 14, CPF tem 11.`, 'pendente');
+        mostrarNovo(false);
+        return;
+      }
+      const confere = d.length === 11 || cnpjConfere(d);
+      dizer(confere ? 'Não está no cadastro — preencha os dados abaixo para cadastrar.'
+                    : 'Não está no cadastro, e os dígitos verificadores não conferem: confira o número.',
+            'atencao');
+      mostrarNovo(true, {doc: formatar(d)});
+      return;
+    }
+    dizer('Nenhum beneficiário com esse nome. Digite o CNPJ para conferir, ou cadastre abaixo.', 'atencao');
+    mostrarNovo(true, {nome: t});
+  }
+  busca.addEventListener('input', avaliar);
+  busca.addEventListener('change', avaliar);
+  bloco.querySelector('[data-benef-abrir]').addEventListener('click', function () {
+    mostrarNovo(true);
+    dizer('Preencha os dados do beneficiário novo.', 'atencao');
+    nome.focus();
+  });
+  avaliar();
+})();
+</script>
+{{ natureza.script() }}
+{% endmacro %}

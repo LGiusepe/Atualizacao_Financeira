@@ -25,7 +25,7 @@ from functools import cached_property
 from pathlib import Path
 
 from automacao.nucleo import estado
-from automacao.nucleo.config import Ambiente, ambiente, conta_por_id
+from automacao.nucleo.config import Ambiente, ambiente, conta_por_id, etapas_ativas
 from automacao.nucleo.modelos import (
     ORDEM_ETAPAS_PADRAO,
     Competencia,
@@ -72,6 +72,8 @@ class Contexto:
     beneficiario_manual: str | None = None
     meio_pgto_manual: str | None = None
     forma_pgto_manual: str | None = None
+    centro_custo_manual: str | None = None
+    natureza_manual: str | None = None
     abrir_email: bool = True
     # Destinatários/assunto/corpo editados no painel. `None` = usa o
     # settings.yaml; string (mesmo vazia) = o que você digitou, só nesta
@@ -236,6 +238,17 @@ class Contexto:
     @property
     def forma_pgto(self) -> str | None:
         return self.forma_pgto_manual or self.processamento.forma_pgto or self.conta.autorizacao.forma_pgto
+
+    @property
+    def centro_custo(self) -> str | None:
+        """NATUREZA 1 / SUB OPERAÇÃO (F29): a do mês, senão a da conta."""
+        return (self.centro_custo_manual or self.processamento.centro_custo
+                or self.conta.autorizacao.centro_custo)
+
+    @property
+    def natureza(self) -> str | None:
+        """NATUREZA 2 / DESCRIÇÃO (H29): a do mês, senão a da conta."""
+        return self.natureza_manual or self.processamento.natureza or self.conta.autorizacao.natureza
 
     def nome_base(self) -> str:
         return self.conta.nome_base_arquivo(self.competencia)
@@ -465,6 +478,18 @@ def etapa_autorizacao(ctx: Contexto) -> ResultadoEtapa:
             "saber qual planilha usar de base.",
         )
 
+    # Obrigatórias desde 25/11/2026. Sem escolha, a célula ficava com o que o
+    # modelo trazia — na compra avulsa, CUSTOS OPERACIONAIS / SOFTWARE para
+    # qualquer coisa, e o financeiro classificava errado sem saber.
+    faltam = [nome for nome, valor in (
+        ("NATUREZA 1 / SUB OPERAÇÃO (F29)", ctx.centro_custo),
+        ("NATUREZA 2 / DESCRIÇÃO (H29)", ctx.natureza)) if not valor]
+    if faltam:
+        return ResultadoEtapa.erro(
+            Etapa.AUTORIZACAO,
+            "escolha " + " e ".join(faltam) + " no formulário da etapa 3 antes de gerar.",
+        )
+
     destino = ctx.pasta_trabalho / f"{ctx.nome_base()}.xlsx"
     resultado = autorizacao.preencher(
         ctx.conta,
@@ -477,6 +502,8 @@ def etapa_autorizacao(ctx: Contexto) -> ResultadoEtapa:
         beneficiario=ctx.beneficiario,
         meio_pgto=ctx.meio_pgto,
         forma_pgto=ctx.forma_pgto,
+        centro_custo=ctx.centro_custo,
+        natureza=ctx.natureza,
         destino=destino,
         ambiente_=ctx.ambiente,
     )
@@ -506,6 +533,8 @@ def etapa_autorizacao(ctx: Contexto) -> ResultadoEtapa:
             beneficiario=ctx.beneficiario,
             meio_pgto=ctx.meio_pgto,
             forma_pgto=ctx.forma_pgto,
+            centro_custo=ctx.centro_custo,
+            natureza=ctx.natureza,
         )
         _invalidar_pdfs(ctx)
     return resultado
@@ -733,6 +762,24 @@ def etapa_email(ctx: Contexto) -> ResultadoEtapa:
 def etapa_checklist(ctx: Contexto) -> ResultadoEtapa:
     from automacao.entrega import planilha_contas
 
+    # Desligada no settings.yaml a etapa nem aparece na trilha; isto cobre quem
+    # chegar a ela por fora (URL antiga, `executar` com lista explícita) — a
+    # planilha não é aberta.
+    if Etapa.CHECKLIST not in etapas_ativas(ctx.ambiente):
+        return ResultadoEtapa.pulado(
+            Etapa.CHECKLIST,
+            "etapa desligada (checklist.ativo: false no settings.yaml) — "
+            "a planilha não foi tocada",
+        )
+    # Compra não recorrente não tem linha em CONTAS E ACESSOS (decisão do
+    # usuário: o processo dela é PDF + publicação + e-mail). Fecha como pulada
+    # em vez de abrir a planilha e procurar uma linha que não existe.
+    if ctx.conta.nao_recorrente:
+        return ResultadoEtapa.pulado(
+            Etapa.CHECKLIST,
+            "compra não recorrente não entra no checklist — a planilha não foi tocada",
+        )
+
     return planilha_contas.marcar_enviado(
         ctx.conta,
         ctx.competencia,
@@ -771,6 +818,8 @@ def montar_contexto(
     beneficiario: str | None = None,
     meio_pgto: str | None = None,
     forma_pgto: str | None = None,
+    centro_custo: str | None = None,
+    natureza: str | None = None,
     ambiente_: Ambiente | None = None,
     email_para: str | None = None,
     email_copia: str | None = None,
@@ -794,6 +843,8 @@ def montar_contexto(
         beneficiario_manual=beneficiario,
         meio_pgto_manual=meio_pgto,
         forma_pgto_manual=forma_pgto,
+        centro_custo_manual=centro_custo,
+        natureza_manual=natureza,
         email_para=email_para,
         email_copia=email_copia,
         email_assunto=email_assunto,
@@ -880,7 +931,7 @@ def executar(
     parar_no_erro: bool = True,
 ) -> Processamento:
     """Roda a sequência de etapas. Para no primeiro erro, por padrão."""
-    for etapa in etapas or ORDEM_PADRAO:
+    for etapa in etapas or etapas_ativas(ctx.ambiente):
         resultado = executar_etapa(ctx, etapa)
 
         if resultado.situacao is Situacao.ERRO and parar_no_erro:

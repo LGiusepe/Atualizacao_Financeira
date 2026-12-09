@@ -53,20 +53,36 @@
 </p>
 
 
+{% set recado_ok = request.query_params.get('guardado', '') %}
+{% set recado_erro = request.query_params.get('erro', '') %}
+{% if recado_erro %}<div class="aviso perigo">{{ recado_erro }}</div>{% endif %}
+{% if recado_ok %}<div class="aviso"><span style="color:var(--ok);font-weight:600">✓ {{ recado_ok }}</span></div>{% endif %}
+
 {% if not mes_configurado %}
-  <div class="aviso simulacao">
-    <strong>{{ competencia.extenso }} ainda não foi configurado.</strong>
-    A lista abaixo veio do registro. Salve para fixar o conjunto deste mês.
+  <div class="aviso">
+    {% if herdado_de | default(none) %}
+      <strong>{{ competencia.extenso }} é gerado a partir de {{ herdado_de.extenso }}.</strong>
+      Não precisa copiar nem salvar: a lista abaixo já é a que vale. Até o mês
+      começar, ela acompanha o que mudar em {{ herdado_de.nome_mes }}; no
+      primeiro acesso de {{ competencia.nome_mes }}, o painel a fixa sozinho.
+      Só salve aqui se este mês tiver de ser diferente.
+    {% else %}
+      <strong>{{ competencia.extenso }} usa a lista do registro.</strong>
+      Ainda não há mês anterior configurado; salve para fixar o conjunto deste mês.
+    {% endif %}
   </div>
 {% endif %}
 
 {# --------------------------------------------------- copiar de outro mês #}
+{# Recolhido: o mês novo já nasce do anterior (07/12/2026). Copiar de outro
+   mês ficou para o caso raro de querer repetir um mês que não é o último. #}
 {% if meses_para_copiar %}
-<div class="cartao compacto">
-  <form method="post" action="/configuracao/copiar" class="campos">
+<details class="cartao compacto">
+  <summary>Repetir a configuração de outro mês (raro)</summary>
+  <form method="post" action="/configuracao/copiar" class="campos" style="margin-top:.6rem">
     <input type="hidden" name="competencia" value="{{ competencia }}">
     <div>
-      <label for="origem">Repetir a configuração de outro mês</label>
+      <label for="origem">Mês de origem</label>
       <select id="origem" name="origem" required>
         {% for m in meses_para_copiar %}<option value="{{ m }}">{{ m }}</option>{% endfor %}
       </select>
@@ -74,11 +90,8 @@
     <button onclick="return confirm('Substituir as contas de {{ competencia.nome_mes }} pelas do mês escolhido?');">
       Copiar para {{ competencia.nome_mes }}
     </button>
-    <span class="mono" style="align-self:center">
-      traz o mesmo conjunto de contas ativas — em vez de remarcar tudo na mão
-    </span>
   </form>
-</div>
+</details>
 {% endif %}
 
 {# ------------------------------------------------------- contas do mês #}
@@ -198,45 +211,8 @@
     base rodando
     <span class="mono">python scripts/gerar_registro_fornecedores.py</span>.
   </p>
-  <form method="post" action="/configuracao/nova" class="campos">
-    <input type="hidden" name="competencia" value="{{ competencia }}">
-    <div>
-      <label for="pasta">Pasta no OneDrive *</label>
-      <input id="pasta" name="pasta" list="pastas-existentes" required
-             style="width:15rem" placeholder="GOSAT TELECOM">
-      <datalist id="pastas-existentes">
-        {% for p in pastas %}<option value="{{ p }}">{% endfor %}
-      </datalist>
-    </div>
-    <div>
-      <label for="subunidade">Sub-unidade</label>
-      <input id="subunidade" name="subunidade" style="width:11rem"
-             placeholder="cidade, linha ou serviço">
-    </div>
-    <div>
-      <label for="chave_planilha">Fornecedor na planilha</label>
-      <input id="chave_planilha" name="chave_planilha" style="width:17rem"
-             placeholder="texto exato da coluna FORNECEDOR">
-    </div>
-    <div>
-      <label for="formato_mes">Formato da pasta de mês</label>
-      <select id="formato_mes" name="formato_mes">
-        {% for f in formatos %}<option value="{{ f }}">{{ f }}</option>{% endfor %}
-      </select>
-    </div>
-    <div>
-      <label for="vencimento_dia">Dia do vencimento</label>
-      <input id="vencimento_dia" name="vencimento_dia" type="number" min="1" max="31"
-             style="width:6rem">
-    </div>
-    <div>
-      <label style="text-transform:none;font-size:.82rem">
-        <input type="checkbox" name="ativar_neste_mes" value="sim" checked>
-        Ativar em {{ competencia.nome_mes }}
-      </label>
-    </div>
-    <button class="principal" type="submit">Cadastrar</button>
-  </form>
+  {% import "_conta_nova.html" as conta_nova %}
+  {{ conta_nova.campos(competencia, pastas, formatos) }}
 </div>
 
 <div class="cartao compacto">

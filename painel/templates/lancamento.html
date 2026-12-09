@@ -1,0 +1,213 @@
+{% extends "base.html" %}
+{% import "_lancamento_campos.html" as formulario %}
+{% block titulo %}{{ l.descricao }}{% endblock %}
+
+{% block conteudo %}
+{{ formulario.estilos() }}
+<style>
+  .proc-topo{display:flex;justify-content:space-between;gap:1rem;align-items:flex-start;flex-wrap:wrap}
+  .proc-nome{font-weight:650;font-size:1rem;overflow-wrap:anywhere}
+  .proc-campos{display:grid;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:.7rem 1rem;align-items:end}
+  .proc-campos input{width:100%;box-sizing:border-box}
+  .proc-previa{margin:.7rem 0 0;font-size:.84rem;color:var(--suave);overflow-wrap:anywhere}
+  .proc-faltas{margin:.3rem 0 0;padding-left:1.1rem}
+  /* O caminho é longo: ocupa a linha inteira da grade. */
+  .proc-campos .proc-raiz{grid-column:1 / -1}
+  .proc-raiz input{font-family:ui-monospace,Consolas,monospace;font-size:.82rem}
+  .proc-ajuda{display:block;margin-top:.25rem;font-size:.76rem;color:var(--suave)}
+</style>
+{#
+  Nome no arquivo e pasta: os mesmos campos ao iniciar e ao trocar antes da
+  planilha existir. A prévia monta o caminho como o servidor vai montar —
+  menos o "02" de segunda compra no mês, que só o servidor sabe.
+#}
+{#
+  O caminho no OneDrive (pedido de 25/11/2026) é a pasta onde a do
+  beneficiário fica — por padrão, TI. Precisa existir; o painel cria só a
+  pasta do beneficiário e a do mês, na publicação. Em branco volta à padrão.
+#}
+{% macro campos_processo(curto, pasta, raiz) %}
+<div class="proc-campos" data-processo>
+  <div><label for="proc-curto">Nome no arquivo</label>
+    <input id="proc-curto" name="curto" value="{{ curto }}" maxlength="60" required
+           placeholder="ex.: CONSERTOS LTDA → CONSERTOS"></div>
+  <div><label for="proc-pasta">Pasta do beneficiário</label>
+    <input id="proc-pasta" name="pasta" value="{{ pasta }}" maxlength="120" required
+           list="pastas-existentes" autocomplete="off">
+    <datalist id="pastas-existentes">
+      {% for p in processo_pastas %}<option value="{{ p }}">{% endfor %}
+    </datalist></div>
+  <div class="proc-raiz"><label for="proc-raiz">Caminho no OneDrive onde a pasta será salva</label>
+    <input id="proc-raiz" name="raiz" value="{{ raiz }}" maxlength="400" autocomplete="off"
+           placeholder="{{ processo_raiz_padrao }}" spellcheck="false">
+    <span class="proc-ajuda">Uma pasta que já existe no OneDrive. Em branco = a padrão
+      (<span class="mono">{{ processo_regras.pasta }}</span>).
+      {% if raiz and raiz != processo_raiz_padrao %}<a href="#" data-voltar-padrao>voltar à padrão</a>{% endif %}</span></div>
+</div>
+<p class="proc-previa" data-processo-previa
+   data-raiz-padrao="{{ processo_raiz_padrao }}" data-prefixo="{{ processo_regras.prefixo_arquivo }}"
+   data-mes="{{ processo_mes.nome_pasta('MM-AAAA') if processo_mes else '' }}"
+   data-ano-mes="{{ '%04d-%02d' | format(processo_mes.ano, processo_mes.mes) if processo_mes else '' }}"></p>
+{% endmacro %}
+<p class="sub" style="margin-bottom:.3rem">
+  <a href="/lancamentos?competencia={{ competencia }}">← Avulsos</a>
+</p>
+<h1>{{ l.descricao }}
+  {% if l.cancelado %}<span class="pastilha erro">cancelado</span>{% endif %}</h1>
+<p class="sub">
+  {{ l.valor | moeda }} · {{ l.forma_rotulo }} ·
+  {% if l.parcelas == 1 %}à vista em {{ l.primeira_competencia.extenso }}
+  {% else %}{{ l.parcelas }}x de {{ l.primeira_competencia.extenso }} a {{ l.ultima_competencia.extenso }}{% endif %}
+  · lançado {% if l.criado_por %}por {{ l.criado_por }} {% endif %}em {{ l.criado_em[:10] | data_br }}
+</p>
+{% set aba = 'lancamentos' %}
+{% include "_abas_orcamento.html" %}
+
+{% if l.cancelado %}
+<div class="aviso alerta">
+  Cancelado por {{ l.cancelado_por or '—' }} em {{ l.cancelado_em[:10] | data_br }}
+  {% if l.motivo_cancelamento %}— “{{ l.motivo_cancelamento }}”{% endif %}.
+  Não entra na previsão, mas fica guardado aqui como histórico.
+  <form class="linha" method="post" action="/lancamentos/{{ l.id }}/reativar">
+    <input type="hidden" name="competencia" value="{{ competencia }}">
+    <button type="submit">Reativar</button>
+  </form>
+</div>
+{% endif %}
+
+<h2>Autorização de pagamento</h2>
+<div class="cartao">
+{% if processo %}
+  <div class="proc-topo">
+    <div>
+      <div class="proc-nome">{{ processo.nome }}</div>
+      <div class="mono" style="overflow-wrap:anywhere">{{ processo.destino | default(processo_regras.pasta ~ '/' ~ processo.pasta ~ '/' ~ processo.competencia.nome_pasta('MM-AAAA')) }}\</div>
+    </div>
+    {% if processo.concluido %}<span class="pastilha ok">concluído</span>
+    {% elif processo.com_erro %}<span class="pastilha erro">{{ processo.feitas }} de {{ processo.total }} etapas · com erro</span>
+    {% else %}<span class="pastilha pendente">{{ processo.feitas }} de {{ processo.total }} etapas</span>{% endif %}
+  </div>
+  <p style="margin:.6rem 0 0;font-size:.88rem">
+    {% if processo.concluido %}Todas as etapas fecharam.
+    {% else %}Próxima etapa: <strong>{{ processo.proxima.rotulo }}</strong>{% if processo.documentos %} · {{ processo.documentos }} documento(s) já enviado(s){% endif %}.{% endif %}
+  </p>
+  {% if processo.mes_diferente %}
+  <div class="aviso alerta" style="margin:.7rem 0 0">
+    O vencimento agora cai em {{ l.primeira_competencia.extenso }}, mas o processo
+    foi aberto em {{ processo.competencia.extenso }} — a pasta e o nome do arquivo
+    continuam nesse mês. O vencimento novo já foi levado para a autorização.
+  </div>
+  {% endif %}
+  <div class="barra-acoes">
+    <a class="botao principal-link" href="/conta/{{ processo.conta_id }}?competencia={{ processo.competencia }}">
+      Abrir as etapas — documentos, autorização, PDF, publicação, e-mail</a>
+  </div>
+  {% if processo.editavel %}
+  <details style="margin-top:.9rem">
+    <summary style="cursor:pointer;font-size:.86rem;color:var(--suave)">Trocar o nome do arquivo, a pasta ou o caminho no OneDrive (só até a planilha ser gerada)</summary>
+    <form method="post" action="/lancamentos/{{ l.id }}/processo" style="margin-top:.7rem">
+      <input type="hidden" name="competencia" value="{{ competencia }}">
+      {{ campos_processo(processo_curto, processo_pasta, processo_raiz) }}
+      <div class="barra-acoes"><button type="submit">Salvar nome e caminho</button></div>
+    </form>
+  </details>
+  {% endif %}
+{% else %}
+  <p style="margin:0 0 .8rem;font-size:.88rem">
+    O mesmo caminho das contas fixas: você manda os documentos (nota, boleto),
+    o painel preenche a autorização no modelo
+    <span class="mono">{{ processo_regras.nome_modelo }}</span>, gera o PDF,
+    publica no OneDrive e prepara o e-mail. É uma autorização só, pelo valor
+    total{% if l.parcelas > 1 %} — mesmo com a compra em {{ l.parcelas }}x{% endif %}.
+  </p>
+  {% if processo_faltas %}
+  <div class="aviso alerta">Para iniciar, falta:
+    <ul class="proc-faltas">{% for f in processo_faltas %}<li>{{ f }}</li>{% endfor %}</ul>
+    {% if not l.cancelado %}Preencha em <a href="#editar">Editar</a>, logo abaixo.{% endif %}
+  </div>
+  {% endif %}
+  <form method="post" action="/lancamentos/{{ l.id }}/processo">
+    <input type="hidden" name="competencia" value="{{ competencia }}">
+    {{ campos_processo(processo_curto, processo_pasta, processo_raiz) }}
+    <div class="barra-acoes">
+      <button class="principal" type="submit" {{ 'disabled' if processo_faltas }}>Iniciar processo e enviar documentos</button>
+    </div>
+  </form>
+{% endif %}
+</div>
+
+<h2>Parcelas</h2>
+<div class="cartao rolagem">
+  <table>
+    <thead><tr><th>Parcela</th><th>Mês</th><th style="text-align:right">Valor</th></tr></thead>
+    <tbody>
+      {% for p in parcelas %}
+      <tr><td>{{ p.rotulo }}</td><td>{{ p.competencia.extenso }}</td>
+          <td class="num">{{ p.valor | moeda }}</td></tr>
+      {% endfor %}
+    </tbody>
+    <tfoot><tr><td colspan="2"><strong>Total</strong></td>
+      <td class="num"><strong>{{ l.valor | moeda }}</strong></td></tr></tfoot>
+  </table>
+  <p style="font-size:.8rem;color:var(--suave);margin:.6rem 0 0">
+    A 1ª parcela cai no mês do vencimento da autorização{% if not l.vencimento %}
+    — este lançamento está sem vencimento, então vale o mês da compra{% endif %}.
+    O mês fica guardado como foi calculado ao gravar; salvar esta tela de novo
+    recalcula.
+  </p>
+</div>
+
+<h2 id="editar">Editar</h2>
+<form method="post" action="/lancamentos/{{ l.id }}" class="cartao">
+  <input type="hidden" name="competencia" value="{{ competencia }}">
+  {{ formulario.campos(l, cartoes, cartoes_todos, reservas_ativas, reservas_todas, FORMAS, MAXIMO_PARCELAS, BENEFICIARIOS, PAGANTES, hoje, NATUREZAS) }}
+  <div class="barra-acoes"><button class="principal" type="submit">Salvar alterações</button></div>
+</form>
+
+{% if not l.cancelado %}
+<h2>Cancelar</h2>
+<form method="post" action="/lancamentos/{{ l.id }}/cancelar" class="cartao compacto"
+      onsubmit="return confirm('Cancelar este lançamento? Ele sai da previsão, mas continua guardado e pode ser reativado.')">
+  <input type="hidden" name="competencia" value="{{ competencia }}">
+  <p style="margin:0 0 .6rem;font-size:.86rem;color:var(--suave)">
+    Para compra desistida ou lançada errado. O lançamento não é apagado: fica na
+    lista, riscado, com quem cancelou e quando, e deixa de contar na previsão.
+  </p>
+  <div class="campos">
+    <div style="flex:1"><label for="motivo">Motivo (opcional)</label>
+      <input id="motivo" name="motivo" maxlength="200" style="width:100%;box-sizing:border-box"></div>
+    <button class="remover" type="submit">Cancelar lançamento</button>
+  </div>
+</form>
+{% endif %}
+
+{{ formulario.script() }}
+<script>
+/* Prévia do caminho da autorização, enquanto se digita nome e pasta. */
+(function () {
+  const previa = document.querySelector('[data-processo-previa]');
+  if (!previa) return;
+  const curto = document.getElementById('proc-curto');
+  const pasta = document.getElementById('proc-pasta');
+  const raiz = document.getElementById('proc-raiz');
+  const d = previa.dataset;
+  function atualizar() {
+    if (!d.mes) { previa.textContent = 'O mês sai do vencimento da autorização — informe-o para ver o caminho.'; return; }
+    const c = (curto.value || '…').trim(), p = (pasta.value || '…').trim();
+    const r = ((raiz && raiz.value.trim()) || d.raizPadrao).replace(/[\\/]+$/, '');
+    previa.textContent = `Vai ficar em ${r}\\${p}\\${d.mes}\\${d.prefixo} - ${c} - ${d.anoMes}.xlsx (e .pdf). `
+      + 'Se o nome já estiver em uso no mês, ganha 02, 03…';
+  }
+  curto.addEventListener('input', atualizar);
+  pasta.addEventListener('input', atualizar);
+  if (raiz) raiz.addEventListener('input', atualizar);
+  const padrao = document.querySelector('[data-voltar-padrao]');
+  if (padrao && raiz) padrao.addEventListener('click', function (evento) {
+    evento.preventDefault();
+    raiz.value = d.raizPadrao;
+    atualizar();
+  });
+  atualizar();
+})();
+</script>
+{% endblock %}

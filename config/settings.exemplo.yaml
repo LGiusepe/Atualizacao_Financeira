@@ -28,6 +28,16 @@ email:
   # Terceira linha da assinatura: "<setor> | <este nome>". Vale para todo
   # mundo — função e setor são de cada pessoa, em Configuração › E-mail.
   assinatura_empresa: "Sua Empresa Ltda"
+  # O resto da assinatura que é igual para todo mundo. O segundo telefone
+  # (do setor) é de cada pessoa, em Configuração › E-mail. Linha em branco
+  # some. `html: false` volta ao e-mail em texto puro, sem logo nem ícones.
+  # A logo vai numa caixa branca, para não sumir no modo escuro do Outlook.
+  assinatura:
+    telefone_geral: "0800 000 0000"
+    site: "suaempresa.com.br"
+    endereco: "Rua Exemplo, 100 – Centro, Cidade – UF"
+    logo: "dados/assinatura/logo.png"
+    html: true
   # Placeholders: {empresa} {competencia_extenso} {vencimento} {valor}
   # {trecho_cidade} {assinatura}
   # {assinatura} é opcional: sem ela, o painel acrescenta as três linhas no
@@ -60,6 +70,9 @@ email:
   # true despacha pelo Outlook; false só deixa em Rascunhos.
   # A simulação vence: ligada, nada sai.
   enviar_automaticamente: false
+  # Segundos que o Outlook clássico fica aberto depois de salvar o rascunho,
+  # para ele subir ao servidor e aparecer no Outlook novo. 0 desliga.
+  segundos_para_sincronizar: 90
 
 pdf:
   ordem:
@@ -70,6 +83,9 @@ pdf:
   nome_igual_ao_xlsx: true
 
 checklist:
+  # Etapa 8 (marcar a caixa na CONTAS E ACESSOS). false tira a etapa do
+  # painel e a conta fecha no e-mail; a planilha não é aberta. true religa.
+  ativo: true
   cor_enviado: "FF92D050"
   prefixo_aba: "Checklist-"
 
@@ -104,3 +120,12 @@ acesso:
   # — o cadastro passa a ser Configuração › Usuários.
   primeiro_administrador: "nome@empresa.com.br"
   nome_do_administrador: "Nome de Quem Administra"
+
+# Compras não recorrentes (Lançamentos › Autorização de pagamento). Tudo
+# opcional: sem este bloco valem os valores abaixo, e o modelo é procurado
+# pelo nome na pasta e um nível abaixo dela.
+# nao_recorrentes:
+#   pasta: "TI"                       # dentro de "Autorizações de pagamento"
+#   prefixo_arquivo: "TI"             # "TI - <NOME> - AAAA-MM"
+#   nome_modelo: "TI - NAO RECORRENTE.xlsx"
+#   modelo: ""                        # caminho fixo, se quiser (relativo ou absoluto)

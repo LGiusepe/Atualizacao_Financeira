@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block titulo %}Naturezas{% endblock %}
+
+{% block conteudo %}
+<style>
+  /* Um cartão por NATUREZA 1, com as NATUREZA 2 numa caixa de texto, uma por
+     linha: são listas de 10 a 30 nomes, e um campo por item faria a página
+     ter trezentos inputs para acrescentar uma palavra. */
+  .grade-nat{display:grid;grid-template-columns:repeat(auto-fill,minmax(19rem,1fr));
+    gap:1rem;align-items:start}
+  .grupo-nat{margin:0;display:flex;flex-direction:column;gap:.35rem}
+  .grupo-nat input{width:100%;box-sizing:border-box;font-weight:650}
+  .grupo-nat textarea{width:100%;box-sizing:border-box;font:inherit;font-size:.84rem;
+    line-height:1.45;resize:vertical;padding:.4rem .5rem;border-radius:6px;
+    border:1px solid var(--borda);background:var(--fundo);color:var(--texto)}
+  .grupo-nat .uso{font-size:.74rem;color:var(--suave)}
+  .grupo-nat.novo{border-style:dashed;background:transparent}
+  .barra-salvar{position:sticky;bottom:0;padding:.8rem 0;margin-top:1rem;
+    background:linear-gradient(transparent,var(--fundo) 35%);display:flex;gap:.8rem;
+    align-items:center}
+  table.fora td{vertical-align:top;font-size:.84rem}
+</style>
+
+<h1>Naturezas</h1>
+<p class="sub">
+  As duas classificações que toda autorização leva e que o relatório mostra:
+  <strong>NATUREZA 1 / SUB OPERAÇÃO</strong> vai para F29 (no modelo, "centro
+  de custo") e <strong>NATUREZA 2 / DESCRIÇÃO</strong> vai para H29, dentro da
+  natureza 1 escolhida. Escolher as duas é obrigatório ao preencher a
+  autorização, na etapa 3 da conta e no lançamento avulso.
+</p>
+
+{% if guardado %}<div class="aviso"><span style="color:var(--ok);font-weight:600">✓ {{ guardado }}</span></div>{% endif %}
+
+{% if not salvo %}
+  <div class="aviso alerta">
+    Esta lista ainda não foi salva pelo painel. Ela foi montada a partir da
+    lista do modelo da autorização (aba Planilha1, a mesma do Excel), mais as
+    naturezas que as contas e as compras já usam. Ao salvar, passa a valer a
+    que estiver aqui, gravada em <span class="mono">config/naturezas.yaml</span>.
+  </div>
+{% endif %}
+
+<form method="post" action="/configuracao/naturezas">
+  <input type="hidden" name="competencia" value="{{ competencia }}">
+  <div class="grade-nat">
+    {% for g in grupos %}
+      <div class="cartao grupo-nat">
+        <label for="grupo-{{ loop.index0 }}">Natureza 1</label>
+        <input id="grupo-{{ loop.index0 }}" name="grupo__{{ loop.index0 }}" value="{{ g.nome }}">
+        <label for="itens-{{ loop.index0 }}">Natureza 2 — uma por linha</label>
+        <textarea id="itens-{{ loop.index0 }}" name="itens__{{ loop.index0 }}"
+                  rows="{{ [4, (g.itens | length) + 1] | max }}">{{ g.itens | join('\n') }}</textarea>
+        <span class="uso">
+          {%- set n = uso.get(g.nome, 0) -%}
+          {{ g.itens | length }} item{{ 's' if g.itens | length != 1 }}
+          {%- if n %} · em uso por {{ n }} conta{{ 's' if n != 1 }} ou compra{{ 's' if n != 1 }}{% endif %}
+        </span>
+      </div>
+    {% endfor %}
+    <div class="cartao grupo-nat novo">
+      <label for="grupo-novo">Nova natureza 1</label>
+      <input id="grupo-novo" name="grupo__novo" placeholder="ex.: INVESTIMENTOS">
+      <label for="itens-novo">Natureza 2 — uma por linha</label>
+      <textarea id="itens-novo" name="itens__novo" rows="4"></textarea>
+      <span class="uso">Para tirar uma natureza 1 inteira, apague o nome dela.</span>
+    </div>
+  </div>
+  <div class="barra-salvar">
+    <button class="principal" type="submit">Salvar naturezas</button>
+    <span class="apagado" style="font-size:.8rem">
+      Tirar um item da lista não muda conta nem compra que já o usa: ela
+      continua com o valor que tem, e a etapa 3 mostra "fora da lista".
+    </span>
+  </div>
+</form>
+
+{% if fora %}
+  <h2>Em uso, mas fora da lista</h2>
+  <p class="sub" style="margin-bottom:.6rem">
+    Estas contas ou compras têm uma natureza que a lista acima não oferece.
+    Nada quebra por isso; é só para decidir se o item entra na lista ou se a
+    conta deve trocar de natureza na próxima etapa 3.
+  </p>
+  <div class="cartao rolagem">
+    <table class="fora">
+      <thead><tr><th>Natureza 1</th><th>Natureza 2</th><th>Quem usa</th></tr></thead>
+      <tbody>
+        {% for n1, n2, quem in fora %}
+          <tr><td>{{ n1 or '—' }}</td><td>{{ n2 or '—' }}</td><td>{{ quem | join(', ') }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% endif %}
+{% endblock %}

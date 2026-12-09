@@ -24,6 +24,20 @@
     margin:0;padding:.7rem .8rem;background:var(--fundo);
     border-left:3px solid var(--ok);border-radius:4px}
   .vazio{color:var(--suave);font-style:italic}
+  /* A prévia formatada fica SEMPRE em fundo branco: é o papel do e-mail. No
+     modo escuro do Outlook o fundo escurece, e é por isso que a logo vai
+     dentro de uma caixa branca própria. */
+  .assinatura-html{background:#fff;color:#333;padding:.9rem 1rem;
+    border:1px solid var(--borda);border-radius:6px;overflow:auto}
+  /* As tabelas do painel têm largura total e linha embaixo de cada célula;
+     o e-mail não. Sem isto a prévia mentiria sobre o que o fornecedor vê. */
+  .assinatura-html table{width:auto;font-size:inherit}
+  .assinatura-html td{border-bottom:0}
+  .assinatura-html.escuro{background:#1f1f1f}
+  .assinatura-html.escuro div,.assinatura-html.escuro td,
+  .assinatura-html.escuro a{color:#e8e8e8 !important}
+  .subtitulo-cartao{margin:1rem 0 .2rem;font-size:.8rem;font-weight:600;
+    color:var(--suave);text-transform:uppercase;letter-spacing:.04em}
   @media (max-width: 720px){
     .linha-par{grid-template-columns:1fr}
     .linha-par>label{margin:0}
@@ -61,7 +75,7 @@
 {% endif %}
 
 {% if pode_editar %}
-<form method="post" action="/configuracao/email">
+<form method="post" action="/configuracao/email" enctype="multipart/form-data">
 <input type="hidden" name="competencia" value="{{ competencia }}">
 
 <h2>Sua assinatura</h2>
@@ -102,6 +116,20 @@
   </div>
 
   <div class="linha-par">
+    <label for="telefone">Telefone do setor <span class="vazio">(opcional)</span></label>
+    <div>
+      <input id="telefone" name="telefone" value="{{ usuario.telefone | default('') }}"
+             autocomplete="off" placeholder="(00) 0 0000-0000">
+      <div class="apoio-campo">
+        O corporativo do seu setor, ao lado do telefone geral:
+        <span class="mono">geral | do setor</span>. Sem ele, sai só o geral.
+      </div>
+    </div>
+  </div>
+
+  <p class="subtitulo-cartao">Da empresa — igual para todo mundo</p>
+
+  <div class="linha-par">
     <label for="assinatura_empresa">Nome da empresa</label>
     <div>
       {% if pode_editar_empresa | default(false) %}
@@ -126,10 +154,74 @@
     </div>
   </div>
 
+  {% set gl = globais | default({}) %}
+  {% for campo, rotulo, exemplo, ajuda in [
+      ('telefone_geral', 'Telefone geral', '0800 000 0000', 'Primeiro telefone da linha de contato.'),
+      ('site', 'Site', 'empresa.com.br', 'Vira link no e-mail.'),
+      ('endereco', 'Endereço', 'Rua Exemplo, 100 – Centro, Cidade – UF', 'Última linha.'),
+  ] %}
+  <div class="linha-par">
+    <label for="assinatura_{{ campo }}">{{ rotulo }}</label>
+    <div>
+      {% if pode_editar_empresa | default(false) %}
+        <input id="assinatura_{{ campo }}" name="assinatura_{{ campo }}"
+               value="{{ gl.get(campo, '') }}" autocomplete="off" placeholder="{{ exemplo }}">
+        <div class="apoio-campo">{{ ajuda }} Em branco, a linha some.</div>
+      {% else %}
+        <p style="margin:.35rem 0 0">{{ gl.get(campo, '') or '—' }}</p>
+      {% endif %}
+    </div>
+  </div>
+  {% endfor %}
+
+  <div class="linha-par">
+    <label for="assinatura_logo">Logo</label>
+    <div>
+      {% if gl.get('logo_caminho') %}
+        <span class="mono" style="font-size:.78rem">{{ gl.get('logo') }}</span>
+      {% else %}
+        <span class="vazio">nenhuma logo em {{ gl.get('logo', '') }} — a assinatura sai sem ela</span>
+      {% endif %}
+      {% if pode_editar_empresa | default(false) %}
+        <div style="margin-top:.35rem"><input id="assinatura_logo" name="assinatura_logo"
+             type="file" accept="image/png,image/jpeg"></div>
+        <div class="apoio-campo">
+          PNG ou JPG até 300 KB. Ela vai numa caixa branca, então funciona com
+          fundo transparente também no modo escuro do Outlook. A anterior fica
+          guardada em <span class="mono">dados/backups/</span>.
+        </div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="linha-par">
+    <label>Formato</label>
+    <div>
+      {% if pode_editar_empresa | default(false) %}
+        <input type="hidden" name="assinatura_html_presente" value="1">
+        <label style="text-transform:none;font-size:.84rem;letter-spacing:0;margin:.35rem 0 0">
+          <input type="checkbox" name="assinatura_html" value="1"
+                 {% if gl.get('html', true) %}checked{% endif %} style="width:auto">
+          Assinatura formatada (logo e ícones)
+        </label>
+        <div class="apoio-campo">Desmarcado, o e-mail sai em texto puro, como antes.</div>
+      {% else %}
+        <p style="margin:.35rem 0 0">{{ 'formatada (logo e ícones)' if gl.get('html', true) else 'texto puro' }}</p>
+      {% endif %}
+    </div>
+  </div>
+
   <div class="linha-par">
     <label>Como vai sair</label>
     <div>
-      {% if assinatura | default('') %}
+      {% if assinatura | default('') and assinatura_html | default('') and (globais | default({})).get('html', true) %}
+        <div class="assinatura-html" id="previa-assinatura">{{ assinatura_html | safe }}</div>
+        <div class="apoio-campo">
+          <a href="#" onclick="document.getElementById('previa-assinatura').classList.toggle('escuro');return false">ver como fica no modo escuro</a>
+          · <details style="display:inline"><summary style="display:inline;cursor:pointer">versão em texto</summary>
+          <p class="assinatura-previa">{{ assinatura }}</p></details>
+        </div>
+      {% elif assinatura | default('') %}
         <p class="assinatura-previa">{{ assinatura }}</p>
       {% else %}
         <p class="assinatura-previa vazio">
@@ -170,7 +262,7 @@
 <div class="barra-acoes" style="margin:1rem 0 2rem">
   <button class="principal" type="submit">Salvar</button>
   <span class="mono" style="color:var(--suave);font-size:.78rem;align-self:center">
-    função, setor e texto vão para o seu cadastro · nada é escrito no OneDrive
+    função, setor, telefone e texto vão para o seu cadastro · nada é escrito no OneDrive
   </span>
 </div>
 </form>

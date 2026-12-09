@@ -1,0 +1,220 @@
+{% extends "base.html" %}
+{% block titulo %}Planilha online · relatório{% endblock %}
+
+{% block conteudo %}
+<style>
+  .resumo-po{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5rem,1fr));gap:.8rem;margin:0 0 1rem}
+  .resumo-po .caixa{padding:.6rem .8rem;border-radius:8px;background:var(--papel);border:1px solid var(--borda)}
+  .resumo-po .rotulo{display:block;font-size:.72rem;text-transform:uppercase;letter-spacing:.04em;
+    color:var(--suave);font-weight:600}
+  .resumo-po .cifra{display:block;font-size:1.3rem;font-weight:650;font-variant-numeric:tabular-nums}
+  table.po{font-size:.82rem}
+  table.po td{vertical-align:top}
+  table.po .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  table.po .obs{color:var(--suave);min-width:14rem}
+  table.po .seq{color:var(--suave);font-variant-numeric:tabular-nums}
+  .troca{display:block;font-size:.8rem;line-height:1.45}
+  .troca .col{color:var(--suave);font-size:.72rem;text-transform:uppercase;letter-spacing:.03em}
+  .troca .antes{text-decoration:line-through;color:var(--suave)}
+  .troca .depois{color:var(--texto);font-weight:550}
+  .regras{margin:.2rem 0 0;padding-left:1.1rem;font-size:.86rem;color:var(--suave)}
+  .regras li{margin:.15rem 0}
+  .endereco-po{display:flex;gap:.5rem;flex-wrap:wrap;align-items:flex-end}
+  .endereco-po input{flex:1 1 30rem;min-width:0}
+  details.alheias>summary{cursor:pointer;color:var(--suave);font-size:.86rem}
+</style>
+
+<p class="sub" style="margin-bottom:.3rem">
+  <a href="/relatorio?competencia={{ competencia }}&{{ consulta }}">← Relatório</a>
+</p>
+<h1>Planilha online</h1>
+<p class="sub">
+  Leva os valores do relatório de
+  {{ rel.inicio.extenso if rel.inicio == rel.fim else rel.inicio.extenso ~ ' a ' ~ rel.fim.extenso }}
+  ({% for t in rel.tipos %}{{ TIPOS_RELATORIO[t] | lower }}{{ ', ' if not loop.last }}{% endfor %}) para a planilha
+  do financeiro, <strong>{{ nome_esperado }}</strong>, aba Base. Primeiro a prévia; nada é
+  gravado sem você confirmar.
+</p>
+
+{% if guardado %}<div class="aviso"><span style="color:var(--ok);font-weight:600">✓ {{ guardado }}</span></div>{% endif %}
+{% if erro %}<div class="aviso perigo">{{ erro }}</div>{% endif %}
+
+<div class="cartao">
+  <ul class="regras">
+    <li>Nenhuma linha é apagada. VALOR RECEB. (do financeiro) e a fórmula de VALOR REST. não são tocados.</li>
+    <li>Linha que o painel já escreveu é achada pelo nome do processo na observação; linha antiga, pela NF ou pelo fornecedor — essas a prévia marca para conferir.</li>
+    <li>Linha nova entra no fim da tabela, com o formato dela e a grafia de fornecedor que a planilha já usa.</li>
+    <li>Antes de gravar, a planilha inteira é copiada para a pasta de backups do painel. O SharePoint também guarda as versões anteriores.</li>
+  </ul>
+</div>
+
+<div class="cartao">
+  <form class="endereco-po" method="post" action="/relatorio/online/endereco" data-sem-carregar>
+    <input type="hidden" name="competencia" value="{{ competencia }}">
+    <input type="hidden" name="consulta" value="{{ consulta }}">
+    <div style="flex:1 1 30rem;min-width:0">
+      <label for="endereco-po">Endereço da planilha online</label>
+      <input id="endereco-po" name="endereco" style="width:100%" value="{{ conf.endereco }}"
+             placeholder="https://…sharepoint.com/personal/…/Documents/…/{{ nome_esperado }}.xlsm">
+    </div>
+    <button type="submit">Guardar endereço</button>
+  </form>
+  <p class="apagado" style="font-size:.78rem;margin:.5rem 0 0">
+    Abra a planilha no <strong>Excel da área de trabalho</strong> (no navegador: Editar ›
+    Abrir no aplicativo da área de trabalho) e use Arquivo › Informações › <strong>Copiar
+    caminho</strong>. O link de compartilhamento não serve: o Excel não abre por ele. Sem
+    endereço, o painel usa a planilha se ela estiver aberta no seu Excel. A conta do Office
+    deste computador precisa ter permissão de edição nela.
+  </p>
+</div>
+
+{% if not plano %}
+  <form method="get" action="/relatorio/online">
+    <input type="hidden" name="competencia" value="{{ competencia }}">
+    <input type="hidden" name="de" value="{{ rel.inicio }}">
+    <input type="hidden" name="ate" value="{{ rel.fim }}">
+    {% for t in rel.tipos %}<input type="hidden" name="tipo" value="{{ t }}">{% endfor %}
+    <input type="hidden" name="ler" value="1">
+    <button class="principal" type="submit">Ler a planilha e mostrar o que muda</button>
+    <span class="apagado" style="font-size:.8rem;margin-left:.5rem">Só leitura — nada é gravado neste passo.</span>
+  </form>
+{% else %}
+  <p class="apagado" style="font-size:.82rem">
+    Lida agora: <span class="mono">{{ leitura.nome }}</span>
+    {%- if leitura.aberta_por_voce %} (a que está aberta no seu Excel){% endif %} —
+    {{ leitura.linhas | length }} linha{{ 's' if leitura.linhas | length != 1 }} na tabela.
+  </p>
+  <div class="resumo-po">
+    <div class="caixa"><span class="rotulo">Linhas que mudam</span><span class="cifra">{{ plano.mudancas | length }}</span></div>
+    <div class="caixa"><span class="rotulo">Linhas novas</span><span class="cifra">{{ plano.novas | length }}</span></div>
+    <div class="caixa"><span class="rotulo">Já em dia</span><span class="cifra">{{ plano.iguais | length }}</span></div>
+    <div class="caixa"><span class="rotulo">Sem par</span><span class="cifra">{{ plano.sem_par | length }}</span></div>
+    <div class="caixa"><span class="rotulo">Ficam como estão</span><span class="cifra">{{ plano.alheias | length }}</span></div>
+  </div>
+
+  {% if plano.vazio %}
+    <div class="cartao"><p class="vazio">Nada a gravar: a planilha já está igual ao relatório neste período.</p></div>
+  {% else %}
+    <form method="post" action="/relatorio/online/gravar" class="cartao"
+          style="display:flex;gap:.8rem;align-items:center;flex-wrap:wrap">
+      <input type="hidden" name="competencia" value="{{ competencia }}">
+      <input type="hidden" name="de" value="{{ rel.inicio }}">
+      <input type="hidden" name="ate" value="{{ rel.fim }}">
+      {% for t in rel.tipos %}<input type="hidden" name="tipo" value="{{ t }}">{% endfor %}
+      <input type="hidden" name="assinatura" value="{{ plano.assinatura }}">
+      <button class="principal" type="submit">
+        Gravar {{ plano.mudancas | length }} mudança{{ 's' if plano.mudancas | length != 1 }}
+        e {{ plano.novas | length }} linha{{ 's' if plano.novas | length != 1 }} nova{{ 's' if plano.novas | length != 1 }}
+      </button>
+      <span class="apagado" style="font-size:.8rem">
+        Grava exatamente o que está abaixo. Se a planilha mudar até lá, nada é gravado e a prévia é pedida de novo.
+      </span>
+    </form>
+  {% endif %}
+
+  {% if plano.mudancas %}
+  <h2>Linhas que mudam</h2>
+  <div class="cartao rolagem">
+    <table class="po">
+      <thead><tr><th>#</th><th>Mês</th><th>Processo</th><th>Achada</th><th>O que muda</th></tr></thead>
+      <tbody>
+      {% for m in plano.mudancas %}
+        <tr>
+          <td class="seq">{{ celula(PO.C_NUM, m.linha[PO.C_NUM]) }}</td>
+          <td>{{ m.item.competencia.nome_mes[:3] }}/{{ m.item.competencia.ano }}</td>
+          <td>{{ m.item.chave }}<div class="apagado" style="font-size:.74rem">{{ m.linha[PO.C_FORN] }}</div></td>
+          <td>
+            {% if m.como == 'nome' %}<span class="pastilha ok">pelo nome</span>
+            {% elif m.como == 'nf' %}<span class="pastilha ok">pela NF</span>
+            {% else %}<span class="pastilha atencao" title="Linha antiga achada pelo {{ m.como }}: confira se é mesmo esta conta.">pelo {{ m.como }} — confira</span>{% endif %}
+          </td>
+          <td>
+            {% for coluna, par in m.campos.items() %}
+              <span class="troca"><span class="col">{{ coluna }}</span>
+                <span class="antes">{{ celula(coluna, par[0]) }}</span> → <span class="depois">{{ celula(coluna, par[1]) }}</span></span>
+            {% endfor %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if plano.novas %}
+  <h2>Linhas novas</h2>
+  <div class="cartao rolagem">
+    <table class="po">
+      <thead><tr><th>#</th><th>Vencimento</th><th>Fornecedor</th><th>Natureza</th><th>NF</th>
+        <th class="num">Valor</th><th>Mês</th><th>Observação</th></tr></thead>
+      <tbody>
+      {% for n in plano.novas %}
+        <tr>
+          <td class="seq">{{ n.valores[PO.C_NUM] }}</td>
+          <td>{{ celula(PO.C_VENC, n.valores[PO.C_VENC]) }}</td>
+          <td>{{ n.valores[PO.C_FORN] }}</td>
+          <td><span style="font-weight:550">{{ n.valores[PO.C_N2] or '—' }}</span>
+            <div class="apagado" style="font-size:.72rem">{{ n.valores[PO.C_N1] or '—' }}</div></td>
+          <td class="mono">{{ n.valores[PO.C_NF] or '—' }}</td>
+          <td class="num">{{ celula(PO.C_VALOR, n.valores[PO.C_VALOR]) }}</td>
+          <td>{{ n.valores[PO.C_MES] }}/{{ n.valores[PO.C_ANO] }}</td>
+          <td class="obs">{{ n.valores[PO.C_OBS] }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if plano.sem_par or plano.fora %}
+  <h2>Não vão ser gravados</h2>
+  <div class="cartao rolagem">
+    <table class="po">
+      <thead><tr><th>Mês</th><th>Do painel</th><th class="num">Valor</th><th>Por quê</th><th>Linhas da planilha que podem ser ele</th></tr></thead>
+      <tbody>
+      {% for s in plano.sem_par %}
+        <tr>
+          <td>{{ s.item.competencia.nome_mes[:3] }}/{{ s.item.competencia.ano }}</td>
+          <td>{{ s.item.chave }}<div class="apagado" style="font-size:.74rem">{{ s.item.fornecedor }}</div></td>
+          <td class="num">{{ ((s.item.valor_centavos or 0) / 100) | moeda }}</td>
+          <td>{{ s.motivo }}</td>
+          <td>
+            {% for c in s.candidatas %}
+              <span class="troca">#{{ celula(PO.C_NUM, c[PO.C_NUM]) }} · {{ celula(PO.C_VALOR, c[PO.C_VALOR]) }} · <span class="apagado">{{ c[PO.C_OBS] }}</span></span>
+            {% endfor %}
+          </td>
+        </tr>
+      {% endfor %}
+      {% for item, motivo in plano.fora %}
+        <tr>
+          <td>{{ item.competencia.nome_mes[:3] }}/{{ item.competencia.ano }}</td>
+          <td>{{ item.chave }}</td><td class="num">—</td><td>{{ motivo }}</td><td>—</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="apagado" style="font-size:.78rem">
+    "Sem par" fica de fora de propósito: gravar seria arriscar a linha errada ou duplicar uma
+    que já está lá. Acerte à mão na planilha, ou ajuste a linha para o formato
+    "<em>situação</em> | <em>nome do processo</em>" na observação, e a próxima atualização acha.
+  </p>
+  {% endif %}
+
+  {% if plano.alheias %}
+  <details class="alheias cartao">
+    <summary>{{ plano.alheias | length }} linha{{ 's' if plano.alheias | length != 1 }} da planilha neste período que o painel não reconhece — ficam como estão</summary>
+    <table class="po" style="margin-top:.6rem">
+      <thead><tr><th>#</th><th>Mês</th><th>Fornecedor</th><th class="num">Valor</th><th>Observação</th></tr></thead>
+      <tbody>
+      {% for a in plano.alheias %}
+        <tr><td class="seq">{{ celula(PO.C_NUM, a[PO.C_NUM]) }}</td><td>{{ a[PO.C_MES] }}/{{ a[PO.C_ANO] }}</td>
+          <td>{{ a[PO.C_FORN] }}</td><td class="num">{{ celula(PO.C_VALOR, a[PO.C_VALOR]) }}</td>
+          <td class="obs">{{ a[PO.C_OBS] }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </details>
+  {% endif %}
+{% endif %}
+{% endblock %}

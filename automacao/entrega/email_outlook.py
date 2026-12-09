@@ -13,6 +13,17 @@ Regras deste módulo:
   painel dizia "enviado". Por isso `email.enviar_automaticamente` está em
   `false` e a etapa volta a só rascunhar. Despacho de verdade exigiria
   Microsoft Graph, que é outro projeto.
+* **O rascunho tem o mesmo problema, em menor grau.** O `Save()` grava no
+  `.ost` (cache local) do perfil clássico; quem leva ao servidor é o próprio
+  clássico, e o processo sem janela fechava segundos depois — o rascunho
+  nunca chegava ao Outlook novo, que só lê do servidor. Visto em 01/10/2026:
+  o painel dizia "rascunho salvo" e os Rascunhos do novo estavam vazios.
+  Por isso `_segurar_para_sincronizar` mantém o clássico de pé por
+  `email.segundos_para_sincronizar` (90 s) numa thread, sem prender a tela.
+* **Nunca abrir a janela do clássico.** Era o `Display()` do rascunho: o
+  usuário clicava Enviar ali, a mensagem ia para a Caixa de Saída do clássico
+  e morria junto com o processo. Assim se acumularam 27 e-mails de fatura
+  entre 31/08 e 01/10 que nunca saíram. Quem envia é o Outlook novo.
 * **Se alguém religar o flag, a mentira não passa.** `_montar_mensagem`
   confere se a mensagem saiu da Caixa de Saída e, se não saiu, a etapa termina
   em ERRO dizendo exatamente isso — em vez de anunciar um envio que não
@@ -47,13 +58,15 @@ from __future__ import annotations
 import logging
 import re
 import shutil
+import threading
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-from automacao.nucleo.config import Ambiente, ambiente
+from automacao.nucleo.config import RAIZ_PROJETO, Ambiente, ambiente
 from automacao.nucleo.modelos import Competencia, Conta, Etapa, ResultadoEtapa, Situacao
 
 # Texto longo e já revisado: reaproveitado em vez de reescrito.
@@ -68,6 +81,10 @@ __all__ = [
     "criar_rascunho",
     "criar_rascunho_agrupado",
     "empresa_da_assinatura",
+    "assinatura_de",
+    "globais_da_assinatura",
+    "html_da_assinatura",
+    "Assinatura",
     "montar_corpo",
     "formatar_valor",
     "formatar_data",
@@ -77,6 +94,11 @@ __all__ = [
 # Constantes do modelo de objetos do Outlook.
 ITEM_DE_EMAIL = 0        # olMailItem
 PASTA_CAIXA_DE_SAIDA = 4  # olFolderOutbox
+
+#: Quanto tempo o Outlook clássico fica de pé depois de salvar o rascunho, para
+#: o cache subir ao servidor. Em 01/10/2026 um minuto e pouco bastou; 90 s dá
+#: folga para o clássico, recém-acordado, terminar de conectar.
+SEGUNDOS_PARA_SINCRONIZAR_PADRAO = 90
 
 # Teto prático de anexos por mensagem no Exchange corporativo. Acima disso o
 # servidor recusa na hora do envio — e o usuário só descobre depois de clicar.
@@ -299,6 +321,237 @@ def empresa_da_assinatura(amb: Ambiente) -> str:
     para o mesmo fornecedor.
     """
     return str(amb.email.get("assinatura_empresa") or "").strip()
+
+
+# --------------------------------------------------------------------------- #
+# Assinatura formatada (logo, ícones) — o bloco `email.assinatura`
+# --------------------------------------------------------------------------- #
+
+#: Ícones genéricos (telefone, site, endereço) desenhados em vermelho sobre
+#: branco. Ficam em painel/static para a tela de E-mail mostrar a mesma prévia
+#: que sai no Outlook.
+DIR_ICONES_ASSINATURA = RAIZ_PROJETO / "painel" / "static" / "assinatura"
+ICONES_ASSINATURA = ("telefone", "site", "endereco")
+LOGO_ASSINATURA_PADRAO = "dados/assinatura/logo.png"
+COR_DESTAQUE_ASSINATURA = "#c81e2d"
+
+# PR_ATTACH_CONTENT_ID e PR_ATTACHMENT_HIDDEN: o primeiro liga o anexo ao
+# `cid:` do HTML; o segundo tira a imagem da lista de anexos, senão o
+# fornecedor vê "logo.png" ao lado da autorização e acha que é documento.
+_PROP_CONTENT_ID = "http://schemas.microsoft.com/mapi/proptag/0x3712001F"
+_PROP_ANEXO_OCULTO = "http://schemas.microsoft.com/mapi/proptag/0x7FFE000B"
+
+
+class Assinatura(str):
+    """
+    O texto da assinatura, carregando junto os dados da versão formatada.
+
+    É `str` de propósito: a assinatura já atravessa prévia, orquestrador e
+    rascunho como texto, e trocar o tipo em todos esses pontos seria mexer no
+    que funciona. Quem sabe usar (`criar_rascunho`) lê `.dados`; o resto vê
+    o mesmo texto de sempre.
+    """
+
+    dados: dict
+
+    def __new__(cls, texto: str, dados: dict | None = None) -> "Assinatura":
+        obj = super().__new__(cls, texto)
+        obj.dados = dict(dados or {})
+        return obj
+
+
+def globais_da_assinatura(amb: Ambiente | None = None) -> dict:
+    """
+    O que é igual para todo mundo: empresa, telefone geral, site, endereço e logo.
+
+    Mora em `email.assinatura` no settings.yaml (o nome da empresa continua em
+    `email.assinatura_empresa`, onde já estava). Só o administrador altera,
+    pela tela de E-mail.
+    """
+    amb = amb or ambiente()
+    bloco = amb.email.get("assinatura")
+    bloco = bloco if isinstance(bloco, dict) else {}
+    logo = str(bloco.get("logo") or LOGO_ASSINATURA_PADRAO).strip()
+    caminho_logo = Path(logo) if Path(logo).is_absolute() else RAIZ_PROJETO / logo
+    return {
+        "empresa": empresa_da_assinatura(amb),
+        "telefone_geral": str(bloco.get("telefone_geral") or "").strip(),
+        "site": str(bloco.get("site") or "").strip(),
+        "endereco": str(bloco.get("endereco") or "").strip(),
+        "logo": logo,
+        "logo_caminho": caminho_logo if caminho_logo.is_file() else None,
+        # Ligado por padrão: foi pedido assim. `false` volta ao texto puro.
+        "html": bloco.get("html", True) is not False,
+    }
+
+
+def assinatura_de(usuario: Any, amb: Ambiente | None = None) -> Assinatura:
+    """
+    A assinatura de quem está logado, em texto e com os dados da versão HTML.
+
+    Junta o pessoal (nome, função, setor, telefone do setor) com o global
+    (`globais_da_assinatura`). Sem usuário, devolve assinatura vazia — o
+    corpo sai sem assinatura, como antes.
+    """
+    from automacao.acesso import usuarios as _usuarios  # evita ciclo na importação
+
+    g = globais_da_assinatura(amb)
+    texto = _usuarios.assinatura_de(
+        usuario,
+        g["empresa"],
+        telefone_geral=g["telefone_geral"],
+        site=g["site"],
+        endereco=g["endereco"],
+    )
+    if not texto:
+        return Assinatura("")
+    dados = {
+        **g,
+        "nome": str(getattr(usuario, "rotulo", "") or "").strip(),
+        "funcao": str(getattr(usuario, "funcao", "") or "").strip(),
+        "setor": str(getattr(usuario, "setor", "") or "").strip(),
+        "telefone": str(getattr(usuario, "telefone", "") or "").strip(),
+    }
+    return Assinatura(texto, dados)
+
+
+def _href_do_site(site: str) -> str:
+    return site if site.lower().startswith(("http://", "https://")) else f"https://{site}"
+
+
+def html_da_assinatura(dados: dict, fonte: Any) -> str:
+    """
+    A assinatura em HTML de e-mail: logo numa caixa branca à esquerda, uma
+    barra vermelha, e à direita nome, função, área e as linhas com ícone.
+
+    A caixa branca atrás da logo é o ponto: a logo é PNG transparente com
+    letras escuras, e no modo escuro do Outlook ela sumia no fundo preto.
+
+    Tabela e estilo inline porque o Outlook clássico desenha HTML com o motor
+    do Word: `div` com flex, CSS em `<style>` e `border-radius` são ignorados.
+
+    Args:
+        dados: `Assinatura.dados`.
+        fonte: `fonte(nome) -> src` da imagem — `cid:...` no Outlook, URL na
+            prévia do painel. `nome` é "logo" ou um de `ICONES_ASSINATURA`.
+    """
+    import html as _html
+
+    def e(texto: str) -> str:
+        return _html.escape(texto or "", quote=True)
+
+    nome, funcao, setor, empresa = (dados.get(k, "") for k in ("nome", "funcao", "setor", "empresa"))
+    telefones = " | ".join(p for p in (dados.get("telefone_geral", ""), dados.get("telefone", "")) if p)
+    site, endereco = dados.get("site", ""), dados.get("endereco", "")
+    area = " | ".join(p for p in (setor, empresa) if p)
+
+    texto_base = "font-family:'Segoe UI',Calibri,Arial,sans-serif;font-size:10pt;color:#333333;"
+    linhas = []
+    if nome:
+        linhas.append(f'<div style="{texto_base}font-size:12pt;font-weight:bold;color:#222222;">{e(nome)}</div>')
+    if funcao:
+        linhas.append(f'<div style="{texto_base}">{e(funcao)}</div>')
+    if area:
+        linhas.append(f'<div style="{texto_base}">{e(area)}</div>')
+
+    contatos = []
+    for icone, conteudo in (
+        ("telefone", e(telefones)),
+        ("site", f'<a href="{e(_href_do_site(site))}" style="color:#333333;text-decoration:none;">{e(site)}</a>' if site else ""),
+        ("endereco", e(endereco)),
+    ):
+        if not conteudo:
+            continue
+        contatos.append(
+            '<tr>'
+            f'<td style="padding:2px 6px 2px 0;vertical-align:middle;">'
+            f'<img src="{e(fonte(icone))}" width="14" height="14" alt="" style="display:block;border:0;"></td>'
+            f'<td style="{texto_base}padding:2px 0;vertical-align:middle;">{conteudo}</td>'
+            '</tr>'
+        )
+    if contatos:
+        linhas.append(
+            '<table cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;margin-top:6px;">'
+            + "".join(contatos) + "</table>"
+        )
+
+    logo = ""
+    if dados.get("logo_caminho") or dados.get("logo_src"):
+        logo = (
+            '<td style="padding:0 14px 0 0;vertical-align:middle;">'
+            '<table cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">'
+            '<tr><td bgcolor="#ffffff" style="background:#ffffff;padding:8px 10px;border:1px solid #e6e6e6;">'
+            f'<img src="{e(fonte("logo"))}" width="96" height="72" alt="" style="display:block;border:0;">'
+            '</td></tr></table></td>'
+        )
+
+    return (
+        '<table cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">'
+        f'<tr>{logo}'
+        f'<td style="border-left:2px solid {COR_DESTAQUE_ASSINATURA};padding:0 0 0 14px;vertical-align:middle;">'
+        + "".join(linhas)
+        + "</td></tr></table>"
+    )
+
+
+def _imagens_da_assinatura(dados: dict) -> list[tuple[str, Path]]:
+    """`[(nome, caminho)]` das imagens que o HTML vai referenciar por `cid:`."""
+    imagens: list[tuple[str, Path]] = []
+    if dados.get("logo_caminho"):
+        imagens.append(("logo", Path(dados["logo_caminho"])))
+    for icone in ICONES_ASSINATURA:
+        caminho = DIR_ICONES_ASSINATURA / f"{icone}.png"
+        if caminho.is_file():
+            imagens.append((icone, caminho))
+    return imagens
+
+
+def _cid(nome: str) -> str:
+    return f"assinatura-{nome}"
+
+
+def corpo_em_html(corpo: str, assinatura: Any) -> tuple[str, list[tuple[str, Path]]] | None:
+    """
+    O corpo do e-mail em HTML, com a assinatura de texto trocada pela formatada.
+
+    Devolve `None` quando a mensagem deve sair como texto puro, como sempre
+    saiu: assinatura sem dados (usuário não logado), HTML desligado em
+    `email.assinatura.html`, ou corpo editado sem a assinatura dentro — aí
+    quem tirou a assinatura tirou de propósito, e não cabe recolocá-la.
+
+    Procura a ÚLTIMA ocorrência do bloco: o molde pode trazer `{assinatura}`
+    no meio do texto, com algo escrito depois, e isso tem que ficar onde está.
+    """
+    import html as _html
+
+    dados = getattr(assinatura, "dados", None)
+    bloco = str(assinatura or "").strip()
+    if not dados or not dados.get("html") or not bloco:
+        return None
+
+    texto = (corpo or "").replace("\r\n", "\n")
+    pos = texto.rfind(bloco)
+    if pos < 0:
+        return None
+
+    antes, depois = texto[:pos], texto[pos + len(bloco):]
+
+    def paragrafos(trecho: str) -> str:
+        return _html.escape(trecho).replace("\n", "<br>\n")
+
+    imagens = _imagens_da_assinatura(dados)
+    estilo = 'font-family:Calibri,Arial,sans-serif;font-size:11pt;color:#222222;'
+    # Uma linha em branco entre o "Atenciosamente," e o bloco, como no texto.
+    antes_html = f'<div style="{estilo}">{paragrafos(antes.rstrip())}<br><br></div>' if antes.strip() else ""
+    depois_html = f'<div style="{estilo}"><br>{paragrafos(depois.strip())}</div>' if depois.strip() else ""
+    html = (
+        "<html><body>"
+        + antes_html
+        + html_da_assinatura(dados, lambda nome: f"cid:{_cid(nome)}")
+        + depois_html
+        + "</body></html>"
+    )
+    return html, [(_cid(nome), caminho) for nome, caminho in imagens]
 
 
 def _trecho_cidade(conta: Conta, amb: Ambiente) -> str:
@@ -766,6 +1019,37 @@ def _abrir_outlook() -> Any:
     raise ErroEmail(f"{MENSAGEM_SEM_OUTLOOK} Tentativas: {' | '.join(tentativas)}")
 
 
+_OL_PARA = 1   # OlMailRecipientType.olTo
+_OL_COPIA = 2  # OlMailRecipientType.olCC
+
+
+def _incluir_destinatarios(mensagem: Any, enderecos: str, tipo: int) -> list[str]:
+    """
+    Põe cada endereço de `enderecos` ("a@x; b@x") na mensagem e pede ao Outlook
+    que o confira no catálogo de endereços (`Resolve`).
+
+    Conferido, o destinatário vira a entrada da empresa, com o nome que está
+    lá (o e-mail de um grupo ganha o nome do grupo). Endereço de fora,
+    que não está no catálogo, entra como endereço comum. Nada é descartado.
+
+    Returns:
+        Os endereços que o Outlook não conseguiu conferir.
+    """
+    nao_conferidos: list[str] = []
+    for endereco in (e.strip() for e in (enderecos or "").split(";")):
+        if not endereco:
+            continue
+        destinatario = mensagem.Recipients.Add(endereco)   # posicional
+        destinatario.Type = tipo
+        try:
+            if not destinatario.Resolve():
+                nao_conferidos.append(endereco)
+        except Exception as exc:  # sem rede/catálogo: segue como texto, como antes
+            log.debug("Resolve falhou para %s: %s", endereco, _descrever_erro(exc))
+            nao_conferidos.append(endereco)
+    return nao_conferidos
+
+
 def _montar_mensagem(
     *,
     para: str,
@@ -775,6 +1059,9 @@ def _montar_mensagem(
     anexos: Sequence[Path],
     abrir: bool,
     enviar: bool,
+    segundos_sincronizar: int = 0,
+    html: str | None = None,
+    imagens: Sequence[tuple[str, Path]] = (),
 ) -> dict:
     """
     Monta a mensagem no Outlook e, conforme `enviar`, despacha ou guarda.
@@ -785,16 +1072,42 @@ def _montar_mensagem(
     O `EntryID` é lido ANTES do `Send()`: depois de despachada a mensagem sai
     de Rascunhos e o objeto pode não responder mais.
 
+    Com `html`, a mensagem sai formatada (assinatura com logo e ícones) e
+    `imagens` são as figuras embutidas, `[(cid, caminho)]`. Sem `html`, texto
+    puro como sempre.
+
     Returns:
-        `{"entry_id": ..., "exibida": bool, "enviada": bool}`.
+        `{"entry_id": ..., "exibida": bool, "enviada": bool,
+        "sincronizando": bool, "caixa_de_saida": int | None}`.
     """
     with _com_inicializado():
         aplicacao = _abrir_outlook()
         mensagem = aplicacao.CreateItem(ITEM_DE_EMAIL)      # posicional
-        mensagem.To = para
-        mensagem.CC = copia
+        # Destinatário um a um e CONFERIDO no catálogo da empresa. Com
+        # `mensagem.To = "a@x; b@x"` o rascunho ficava com o texto solto, sem
+        # endereço de verdade por trás: o Outlook novo mostrava
+        # `"a@x" <undefined>` e era preciso redigitar cada um para virar
+        # `"Nome Sobrenome" <a@x>`.
+        nao_conferidos = _incluir_destinatarios(mensagem, para, _OL_PARA)
+        nao_conferidos += _incluir_destinatarios(mensagem, copia, _OL_COPIA)
+        if nao_conferidos:
+            log.warning(
+                "o Outlook não achou no catálogo de endereços: %s — confira no rascunho",
+                ", ".join(nao_conferidos),
+            )
         mensagem.Subject = assunto
-        mensagem.Body = corpo
+        if html:
+            for cid, caminho in imagens:
+                # POSICIONAL: Source, Type (1 = olByValue), Position, DisplayName.
+                imagem = mensagem.Attachments.Add(str(caminho), 1, 0, Path(caminho).name)
+                imagem.PropertyAccessor.SetProperty(_PROP_CONTENT_ID, cid)
+                try:
+                    imagem.PropertyAccessor.SetProperty(_PROP_ANEXO_OCULTO, True)
+                except Exception:  # sem isso a figura só aparece também como anexo
+                    log.debug("não consegui ocultar a imagem %s da lista de anexos", cid)
+            mensagem.HTMLBody = html
+        else:
+            mensagem.Body = corpo
 
         for caminho in anexos:
             # POSICIONAL. Jamais `Attachments.Add(Source=...)`.
@@ -830,7 +1143,111 @@ def _montar_mensagem(
                 )
             log.info("mensagem despachada para %s — assunto %r", para, assunto)
 
-    return {"entry_id": entry_id, "exibida": exibida, "enviada": bool(enviar)}
+        sincronizando = False
+        na_fila: int | None = None
+        if not enviar and segundos_sincronizar > 0:
+            na_fila = _itens_na_caixa_de_saida(aplicacao)
+            if na_fila:
+                # Manter o clássico de pé dá a ele a chance de transmitir a
+                # fila — e o que estava lá eram faturas já reenviadas pelo
+                # Outlook novo. Melhor um rascunho que não sobe que um e-mail
+                # em dobro para o financeiro.
+                log.warning(
+                    "%d mensagem(ns) na Caixa de Saída do Outlook clássico — não "
+                    "vou manter o Outlook aberto para o rascunho subir", na_fila,
+                )
+            else:
+                sincronizando = _segurar_para_sincronizar(segundos_sincronizar)
+
+    return {
+        "entry_id": entry_id,
+        "exibida": exibida,
+        "enviada": bool(enviar),
+        "sincronizando": sincronizando,
+        "caixa_de_saida": na_fila,
+    }
+
+
+def _segundos_para_sincronizar(amb: Ambiente) -> int:
+    """`email.segundos_para_sincronizar`, com 0 desligando a espera."""
+    bruto = amb.email.get("segundos_para_sincronizar", SEGUNDOS_PARA_SINCRONIZAR_PADRAO)
+    try:
+        return max(0, int(bruto))
+    except (TypeError, ValueError):
+        return SEGUNDOS_PARA_SINCRONIZAR_PADRAO
+
+
+def _itens_na_caixa_de_saida(aplicacao: Any) -> int | None:
+    """
+    Quantos itens há na Caixa de Saída do clássico; `None` se não deu para ver.
+
+    Logo depois do `Dispatch` o clássico recém-acordado ainda não expõe o
+    `GetNamespace` (sai `AttributeError`), por isso insistimos alguns segundos.
+    """
+    for _ in range(10):
+        try:
+            fila = aplicacao.GetNamespace("MAPI").GetDefaultFolder(PASTA_CAIXA_DE_SAIDA)
+            return int(fila.Items.Count)
+        except AttributeError:
+            time.sleep(0.5)
+        except Exception as exc:  # noqa: BLE001 — conferência é best-effort
+            log.warning("não consegui contar a Caixa de Saída: %s", _descrever_erro(exc))
+            return None
+    return None
+
+
+def _segurar_para_sincronizar(segundos: int) -> bool:
+    """
+    Mantém o Outlook clássico aberto por `segundos`, numa thread, para o
+    rascunho sair do cache local e chegar ao servidor — onde o Outlook novo
+    o enxerga.
+
+    O processo sem janela encerra quando a última referência COM é solta; a
+    thread pega a sua ANTES de quem salvou soltar a dele (`pronto`), senão o
+    Outlook começaria a fechar no meio. Objeto COM não atravessa thread, por
+    isso ela abre a própria conexão — o Outlook é instância única, e o
+    `Dispatch` encontra o mesmo processo.
+
+    Não chama Enviar/Receber de propósito: isso também despacharia a Caixa de
+    Saída. O cache sobe sozinho com o Outlook conectado.
+    """
+    pronto = threading.Event()
+    conseguiu: list[bool] = []
+
+    def segurar() -> None:
+        with _com_inicializado():
+            try:
+                aplicacao = _abrir_outlook()
+            except ErroEmail as exc:
+                log.warning("não consegui segurar o Outlook para sincronizar: %s", exc)
+                pronto.set()
+                return
+            conseguiu.append(True)
+            pronto.set()
+            time.sleep(segundos)
+            del aplicacao  # solta a referência; o Outlook pode fechar
+            log.info("Outlook liberado após %d s de sincronização do rascunho", segundos)
+
+    threading.Thread(target=segurar, name="outlook-sincronizar", daemon=True).start()
+    pronto.wait(30)
+    return bool(conseguiu)
+
+
+def _texto_sincronizacao(criado: dict) -> str:
+    """O que dizer ao usuário sobre onde o rascunho vai aparecer."""
+    if criado.get("sincronizando"):
+        return (
+            " Ele aparece nos Rascunhos do Outlook novo em até 2 minutos — "
+            "envie por lá. Não feche o painel nesse intervalo."
+        )
+    if criado.get("caixa_de_saida"):
+        return (
+            f" ATENÇÃO: há {criado['caixa_de_saida']} mensagem(ns) parada(s) na "
+            "Caixa de Saída do Outlook clássico, então o painel não o manteve "
+            "aberto e o rascunho pode não chegar ao Outlook novo. Abra o "
+            "clássico em modo offline e tire essas mensagens da Caixa de Saída."
+        )
+    return ""
 
 
 def _ainda_na_caixa_de_saida(aplicacao: Any, assunto: str) -> bool:
@@ -862,6 +1279,19 @@ def _ainda_na_caixa_de_saida(aplicacao: Any, assunto: str) -> bool:
 # --------------------------------------------------------------------------- #
 
 
+def _formato_html(corpo: str, assinatura: Any) -> dict:
+    """Os argumentos `html`/`imagens` de `_montar_mensagem`, ou nada (texto puro)."""
+    try:
+        formatado = corpo_em_html(corpo, assinatura)
+    except Exception as exc:  # noqa: BLE001 - assinatura bonita não vale um rascunho a menos
+        log.warning("assinatura formatada falhou, vai em texto: %s", exc)
+        formatado = None
+    if not formatado:
+        return {}
+    html, imagens = formatado
+    return {"html": html, "imagens": imagens}
+
+
 def criar_rascunho(
     conta: Conta,
     competencia: Competencia,
@@ -870,7 +1300,7 @@ def criar_rascunho(
     valor: float | None,
     vencimento: date | None,
     ambiente_: Ambiente | None = None,
-    abrir: bool = True,
+    abrir: bool = False,
     para: str | None = None,
     copia: str | None = None,
     assunto: str | None = None,
@@ -881,7 +1311,8 @@ def criar_rascunho(
     """
     Deixa o e-mail da conta pronto em *Rascunhos*, com o PDF final anexado.
 
-    Não despacha nada: salva e, se `abrir`, mostra a janela para conferência.
+    Não despacha nada: salva e deixa o Outlook clássico de pé o bastante para
+    o rascunho subir ao servidor e aparecer no Outlook novo.
 
     Args:
         conta: conta cuja fatura será enviada.
@@ -890,7 +1321,8 @@ def criar_rascunho(
         valor: valor da fatura.
         vencimento: data de vencimento.
         ambiente_: ambiente já carregado (útil em teste).
-        abrir: abre a janela do rascunho no Outlook.
+        abrir: abre a janela do rascunho no Outlook CLÁSSICO. Desligado: o
+            Enviar daquela janela não transmite (ver o topo do arquivo).
         assinatura: bloco de três linhas de quem está logado.
         corpo_pessoal: molde do usuário; vazio cai no global.
 
@@ -972,6 +1404,8 @@ def criar_rascunho(
             anexos=anexos.caminhos,
             abrir=abrir,
             enviar=enviar,
+            segundos_sincronizar=_segundos_para_sincronizar(amb),
+            **_formato_html(texto["corpo"], assinatura),
         )
     except ErroEmail as exc:
         return ResultadoEtapa.erro(etapa, str(exc), detalhes=detalhes)
@@ -996,6 +1430,7 @@ def criar_rascunho(
             f"rascunho salvo em Rascunhos para {texto['para']} — "
             f"assunto {texto['assunto']!r}, anexo {detalhes['anexo']} "
             f"({detalhes['anexos_mb']:.2f} MB). Nada foi despachado: confira e clique você."
+            + _texto_sincronizacao(criado)
         )
 
     if anexos.excede_limite:
@@ -1022,7 +1457,7 @@ def criar_rascunho_agrupado(
     competencia: Competencia,
     *,
     ambiente_: Ambiente | None = None,
-    abrir: bool = True,
+    abrir: bool = False,
     assinatura: str = "",
     corpo_pessoal: str = "",
 ) -> ResultadoEtapa:
@@ -1039,7 +1474,8 @@ def criar_rascunho_agrupado(
             por fatura. A ordem vira a ordem do corpo e dos anexos.
         competencia: mês de referência.
         ambiente_: ambiente já carregado (útil em teste).
-        abrir: abre a janela do rascunho no Outlook.
+        abrir: abre a janela do rascunho no Outlook CLÁSSICO. Desligado: o
+            Enviar daquela janela não transmite (ver o topo do arquivo).
 
     Returns:
         `ResultadoEtapa` de `Etapa.EMAIL`. Devolve `Situacao.ATENCAO` quando os
@@ -1106,6 +1542,8 @@ def criar_rascunho_agrupado(
             anexos=anexos.caminhos,
             abrir=abrir,
             enviar=enviar,
+            segundos_sincronizar=_segundos_para_sincronizar(amb),
+            **_formato_html(texto["corpo"], assinatura),
         )
     except ErroEmail as exc:
         return ResultadoEtapa.erro(etapa, str(exc), detalhes=detalhes)
@@ -1129,6 +1567,7 @@ def criar_rascunho_agrupado(
             f"rascunho único salvo com {len(anexos.caminhos)} anexo(s) "
             f"({anexos.mb_totais:.2f} MB) cobrindo {len(faturas)} fatura(s) — "
             f"assunto {texto['assunto']!r}. Nada foi despachado."
+            + _texto_sincronizacao(criado)
         )
 
     avisos = list(texto["avisos"])
