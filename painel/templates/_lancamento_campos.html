@@ -33,7 +33,7 @@
 {% endmacro %}
 
 {% import "_natureza_campos.html" as natureza %}
-{% macro campos(l, cartoes, cartoes_todos, reservas_ativas, reservas_todas, FORMAS, MAXIMO_PARCELAS, BENEFICIARIOS, PAGANTES, hoje, NATUREZAS=none) %}
+{% macro campos(l, cartoes, cartoes_todos, reservas_ativas, reservas_todas, FORMAS, MAXIMO_PARCELAS, BENEFICIARIOS, PAGANTES, hoje, NATUREZAS=none, MOTIVOS=(), PASTAS_AUTORIZACOES=()) %}
 <div class="campos-lanc" data-lancamento>
   <div class="largo">
     <label for="descricao">O que foi comprado ou consertado</label>
@@ -80,6 +80,12 @@
         <div><label for="novo_banco">Banco</label><input id="novo_banco" name="novo_banco" maxlength="80"></div>
         <div><label for="novo_agencia">Agência</label><input id="novo_agencia" name="novo_agencia" maxlength="20"></div>
         <div><label for="novo_conta">Conta</label><input id="novo_conta" name="novo_conta" maxlength="30"></div>
+        {# Onde as compras dele ficam no OneDrive. A lista são as pastas que já
+           existem em Autorizações de pagamento; em branco, TI/<nome>. #}
+        <div class="dois"><label for="novo_pasta">Pasta no OneDrive</label>
+          <input id="novo_pasta" name="novo_pasta" maxlength="300" list="pastas-autorizacoes"
+                 placeholder="em branco: TI/&lt;nome&gt; — ou escolha uma pasta que já existe" autocomplete="off">
+          <datalist id="pastas-autorizacoes">{% for p in PASTAS_AUTORIZACOES %}<option value="{{ p }}">{% endfor %}</datalist></div>
       </div>
     </fieldset>
   </div>
@@ -150,6 +156,14 @@
   {% if NATUREZAS is not none %}
     {{ natureza.campos(NATUREZAS, l.natureza1 if l else '', l.natureza2 if l else '') }}
   {% endif %}
+  {# F26 da autorização. Vazio: fica o que o modelo traz (MATERIAIS). #}
+  <div>
+    <label for="motivo">Motivo (F26)</label>
+    <input id="motivo" name="motivo" list="motivos-usados" maxlength="80"
+           value="{{ l.motivo if l else '' }}" placeholder="o do modelo (MATERIAIS)"
+           style="text-transform:uppercase" autocomplete="off">
+    <datalist id="motivos-usados">{% for m in MOTIVOS %}<option value="{{ m }}">{% endfor %}</datalist>
+  </div>
   <div class="largo">
     <label for="observacao">Observação</label>
     <input id="observacao" name="observacao" maxlength="500"

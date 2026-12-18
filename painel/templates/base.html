@@ -177,6 +177,9 @@
      A lateral come ~16rem; o <main> alarga o mesmo tanto para a tela de
      cada configuração continuar com a largura que tinha antes dela. */
   main.com-lateral{max-width:1440px}
+  /* Previsão e Relatório são tabelas largas (12 meses em colunas, ou 13
+     colunas da planilha): ocupam a tela toda, como no app do portal. */
+  main.largo{max-width:none}
   .config-layout{display:grid;grid-template-columns:15rem minmax(0,1fr);
     gap:1.6rem;align-items:start}
   .config-conteudo{min-width:0}
@@ -545,16 +548,20 @@
        repetem todo mês), "Lançamentos" virou Avulsos (compra sem vínculo com
        o mês) e a Previsão saiu do grupo dos lançamentos para uma aba própria,
        Métricas. Os endereços e os ids de permissão não mudaram — mudar
-       quebraria favorito e permissão já dada. #}
+       quebraria favorito e permissão já dada.
+       17/12/2026: as abas seguem a ordem do app do portal. A Previsão (a
+       grade com os meses nas colunas) mora em /previsao/grade e usa a mesma
+       permissão das Métricas, que continuam em /previsao. #}
     {% for href, rotulo, tela in [
         ('/', 'Contas Fixas', 'contas'),
         ('/lancamentos', 'Avulsos', 'lancamentos'),
+        ('/previsao/grade', 'Previsão', 'previsao'),
         ('/previsao', 'Métricas', 'previsao'),
         ('/relatorio', 'Relatório', 'relatorio'),
         ('/auditoria', 'Log', 'auditoria')] %}
       {% if tela in telas_visiveis %}
       {% set aceso = caminho == href
-                     or (href != '/' and caminho.startswith(href))
+                     or (href not in ('/', '/previsao') and caminho.startswith(href))
                      or (href == '/' and caminho.startswith('/conta/')) %}
       <a href="{{ href }}?competencia={{ competencia }}"
          class="{{ 'ativo' if aceso }}"
@@ -646,7 +653,7 @@
     </button>
   </div>
 </header>
-<main class="{{ 'com-lateral' if com_lateral }}">
+<main class="{{ 'com-lateral' if com_lateral }} {% block classe_main %}{% endblock %}">
   {% if painel_velho %}
   <div class="aviso perigo">
     <strong>O painel precisa ser reiniciado.</strong>

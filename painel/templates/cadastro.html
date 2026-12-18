@@ -243,6 +243,57 @@
 })();
 </script>
 
+{% if pastas_beneficiarios %}
+  {# Só na tela de beneficiários. A ordem é a da tabela, então o índice
+     acha o campo "Pasta no OneDrive" da mesma linha. Nada aqui grava: o
+     botão só preenche o campo, e vale ao clicar em Salvar. #}
+  <div class="cartao compacto" id="pastas-dos-beneficiarios">
+    <h3 style="margin-top:0">Onde cada beneficiário arquiva</h3>
+    <p class="explica" style="margin:0 0 .6rem">
+      A compra avulsa de quem tem pasta marcada nasce nela, e não em
+      <span class="mono">TI/&lt;nome&gt;</span>. Para quem ainda não tem, aparecem as
+      pastas parecidas que já existem em Autorizações de pagamento (feitas à mão,
+      antes do painel). Beneficiário que nunca teve pasta: escreva onde ela deve
+      nascer — a pasta de cima precisa existir; a dele o painel cria ao publicar.</p>
+    <table class="tabela-pastas" style="width:100%;font-size:.85rem">
+      {% for p in pastas_beneficiarios %}
+      <tr>
+        <td style="width:34%;padding:.3rem .4rem;vertical-align:top">{{ p.nome }}</td>
+        <td style="padding:.3rem .4rem;vertical-align:top">
+          {% if p.pasta %}
+            <span class="mono" style="overflow-wrap:anywhere">{{ p.pasta }}</span>
+            {% if p.existe %}<span class="pastilha ok">existe</span>
+            {% elif p.pai_existe %}<span class="pastilha pendente">nasce na 1ª publicação</span>
+            {% else %}<span class="pastilha erro">a pasta de cima não existe</span>{% endif %}
+          {% elif p.parecidas %}
+            <span class="explica">sem pasta marcada · parecidas:</span>
+            {% for r in p.parecidas %}
+              <button type="button" class="botao-pequeno" data-usar-pasta
+                      data-alvo="pasta__{{ p.linha }}" data-valor="{{ r }}"
+                      title="Preenche a pasta desta linha; vale ao salvar">{{ r }}</button>
+            {% endfor %}
+          {% else %}
+            <span class="explica">sem pasta marcada · nada parecido no OneDrive — vai para TI/&lt;nome&gt;</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+  <script>
+  document.querySelectorAll('[data-usar-pasta]').forEach(function (botao) {
+    botao.addEventListener('click', function () {
+      var campo = document.querySelector('input[name="' + botao.dataset.alvo + '"]');
+      if (!campo) return;
+      campo.value = botao.dataset.valor;
+      campo.dispatchEvent(new Event('input', { bubbles: true }));
+      campo.scrollIntoView({ block: 'center' });
+      campo.focus();
+    });
+  });
+  </script>
+{% endif %}
+
 {% if nota %}
   <div class="cartao compacto">
     <h3 style="margin-top:0">Por que isso importa</h3>

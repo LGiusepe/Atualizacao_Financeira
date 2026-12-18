@@ -1,0 +1,189 @@
+{% extends "base.html" %}
+{% block titulo %}Previsão · {{ inicio.extenso }}{% endblock %}
+{% block classe_main %}largo{% endblock %}
+
+{#
+  A Previsão do app do portal (pedido de 17/12/2026: o mesmo layout nos
+  dois, com as cores de cada um — no painel, as de sempre). Meses nas
+  colunas, uma linha por tipo, e o detalhe do mês escolhido embaixo. Os
+  números são os mesmos das Métricas (previsao.montar); muda só a leitura.
+#}
+{% macro curto(c) %}{{ c.nome_mes[:3] }}/{{ c.ano }}{% endmacro %}
+{% macro real(centavos) %}{{ (centavos / 100) | moeda }}{% endmacro %}
+
+{% block conteudo %}
+<style>
+  .filtro-rel{display:flex;gap:.9rem 1.2rem;flex-wrap:wrap;align-items:flex-end}
+  .filtro-rel input[type=month],.filtro-rel select{font:inherit;font-size:.86rem}
+
+  .resumo-rel{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));
+    gap:.9rem;margin:0 0 1rem}
+  .resumo-rel .caixa{padding:.65rem .8rem;border-radius:8px;background:var(--papel);
+    border:1px solid var(--borda)}
+  .resumo-rel .rotulo{display:block;font-size:.72rem;text-transform:uppercase;
+    letter-spacing:.04em;color:var(--suave);font-weight:600}
+  .resumo-rel .cifra{display:block;margin-top:.15rem;font-size:1.25rem;font-weight:650;
+    font-variant-numeric:tabular-nums}
+  .resumo-rel .nota{display:block;font-size:.76rem;color:var(--suave)}
+
+  /* Tabela corrida dentro de um cartão sem recuo: a borda do cartão é a
+     da tabela, como no portal. */
+  .cartao.sem-recuo{padding:0;overflow:auto}
+  .cartao.sem-recuo table th:first-child,.cartao.sem-recuo table td:first-child{padding-left:.8rem}
+  .cartao.sem-recuo table th:last-child,.cartao.sem-recuo table td:last-child{padding-right:.8rem}
+  table.rel{font-size:.83rem}
+  table.rel thead th{background:var(--fundo-forte);text-transform:uppercase;letter-spacing:.03em;
+    font-size:.72rem;padding-top:.6rem;padding-bottom:.6rem;white-space:nowrap}
+  table.rel .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  table.rel .previsto{color:var(--suave);font-style:italic}
+  table.rel .apagado{color:var(--suave)}
+  table.rel tbody tr:hover td{background:var(--acento-fraco)}
+  table.rel a{color:var(--texto);text-decoration:none}
+  table.rel a:hover{color:var(--acento);text-decoration:underline}
+
+  /* O mês escolhido fica destacado na coluna inteira. */
+  table.grade-prev th a{color:inherit;text-decoration:none;display:block}
+  table.grade-prev th a:hover{color:var(--acento);text-decoration:none}
+  table.grade-prev td:first-child{white-space:nowrap;font-weight:550}
+  table.grade-prev .escolhido{background:var(--acento-fraco)}
+  table.grade-prev thead th.escolhido{color:var(--acento);box-shadow:inset 0 -2px 0 var(--acento)}
+  table.grade-prev tr.total td{font-weight:700;border-top:2px solid var(--borda-forte)}
+
+  .titulo-detalhe{font-size:1rem;margin:1.4rem 0 .6rem}
+  .valor-marca{color:var(--acento);font-weight:650}
+  .detalhe-mes{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(21rem,1fr));
+    align-items:start}
+  .detalhe-mes h3{margin:0 0 .4rem;font-size:.76rem;color:var(--suave);text-transform:uppercase;
+    letter-spacing:.04em}
+</style>
+
+<h1>Previsão</h1>
+<p class="sub">
+  Quanto sai em cada mês: contas recorrentes, compras não recorrentes e aportes
+  de reserva. Mês sem fatura lida usa o último valor pago, ou o aproximado do
+  cadastro — e aparece em itálico, como previsto.
+</p>
+
+{# Troca sozinha ao mudar um campo, como no portal; o botão fica para quem
+   está sem JavaScript. #}
+<form class="cartao filtro-rel" method="get" action="/previsao/grade" data-sem-carregar>
+  <input type="hidden" name="competencia" value="{{ competencia }}">
+  <div>
+    <label for="prev-de">A partir de</label>
+    <input id="prev-de" type="month" name="de" value="{{ inicio }}" required
+           onchange="this.form.submit()">
+  </div>
+  <div>
+    <label for="prev-meses">Meses</label>
+    <select id="prev-meses" name="meses" onchange="this.form.submit()">
+      {% for n in (6, 12, 18, 24) %}<option {{ 'selected' if n == meses }}>{{ n }}</option>{% endfor %}
+    </select>
+  </div>
+  <noscript><button type="submit">Atualizar</button></noscript>
+</form>
+
+<div class="resumo-rel">
+  <div class="caixa"><span class="rotulo">Total no período</span>
+    <span class="cifra">{{ real(soma.total) }}</span>
+    <span class="nota">{{ curto(grade[0].competencia) }} a {{ curto(grade[-1].competencia) }}</span></div>
+  <div class="caixa"><span class="rotulo">Recorrentes</span>
+    <span class="cifra">{{ real(soma.total_recorrentes) }}</span>
+    <span class="nota">{% if soma.recorrentes_previstos %}{{ real(soma.recorrentes_previstos) }} ainda é previsto{% else %}tudo com valor informado{% endif %}</span></div>
+  <div class="caixa"><span class="rotulo">Não recorrentes</span>
+    <span class="cifra">{{ real(soma.total_nao_recorrentes) }}</span>
+    <span class="nota">{% if soma.coberto_por_reserva %}{{ real(soma.coberto_por_reserva) }} pagos com reserva, fora do total{% else %}&nbsp;{% endif %}</span></div>
+  <div class="caixa"><span class="rotulo">Aportes em reservas</span>
+    <span class="cifra">{{ real(soma.total_aportes) }}</span>
+    <span class="nota">o que se separa para compra planejada</span></div>
+</div>
+
+{% set aqui = '/previsao/grade?competencia=' ~ competencia ~ '&de=' ~ inicio ~ '&meses=' ~ meses %}
+<div class="cartao rolagem sem-recuo">
+  <table class="rel grade-prev">
+    <thead>
+      <tr><th></th>
+        {% for m in grade %}
+        <th class="num {{ 'escolhido' if m is sameas escolhido }}">
+          <a href="{{ aqui }}&mes={{ m.competencia }}" title="ver o detalhe de {{ m.competencia.extenso }}">{{ curto(m.competencia) }}</a></th>
+        {% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td>Recorrentes</td>
+        {% for m in grade %}<td class="num {{ 'previsto' if m.recorrentes_previstos }} {{ 'escolhido' if m is sameas escolhido }}"
+          {% if m.recorrentes_previstos %}title="{{ real(m.recorrentes_previstos) }} é previsto"{% endif %}>{{ real(m.total_recorrentes) }}</td>{% endfor %}</tr>
+      <tr><td>Não recorrentes</td>
+        {% for m in grade %}<td class="num {{ 'escolhido' if m is sameas escolhido }}">{{ real(m.total_nao_recorrentes) }}</td>{% endfor %}</tr>
+      <tr><td class="apagado">(−) pago com reserva</td>
+        {% for m in grade %}<td class="num apagado {{ 'escolhido' if m is sameas escolhido }}">{{ ('− ' ~ real(m.coberto_por_reserva)) if m.coberto_por_reserva }}</td>{% endfor %}</tr>
+      <tr><td>Aportes em reservas</td>
+        {% for m in grade %}<td class="num {{ 'escolhido' if m is sameas escolhido }}">{{ real(m.total_aportes) }}</td>{% endfor %}</tr>
+      <tr class="total"><td>Total</td>
+        {% for m in grade %}<td class="num {{ 'escolhido' if m is sameas escolhido }}">{{ real(m.total) }}</td>{% endfor %}</tr>
+    </tbody>
+  </table>
+</div>
+<p class="apagado" style="font-size:.78rem">Valor em itálico ainda é previsto (sem fatura lida). Clique num mês para ver o detalhe.</p>
+
+{% set x = escolhido %}
+<h2 class="titulo-detalhe">Detalhe de {{ x.competencia.extenso }} — <span class="valor-marca">{{ real(x.total) }}</span></h2>
+{% if x.recorrentes_sem_valor %}
+  <div class="aviso alerta">{{ x.recorrentes_sem_valor }} conta(s) sem valor nenhum (nem fatura, nem histórico, nem cadastro) — fora da soma.</div>
+{% endif %}
+<div class="detalhe-mes">
+  <div>
+    <h3>Recorrentes · <span class="valor-marca">{{ real(x.total_recorrentes) }}</span></h3>
+    <div class="cartao rolagem sem-recuo"><table class="rel">
+      <thead><tr><th>Conta</th><th class="num">Valor</th><th>Situação</th></tr></thead>
+      <tbody>
+      {% for i in x.recorrentes %}
+        <tr>
+          <td><a href="/conta/{{ i.conta.id }}?competencia={{ x.competencia }}">{{ i.conta.rotulo }}</a></td>
+          <td class="num {{ 'previsto' if i.situacao == 'previsto' }}">{{ real(i.valor_centavos) if i.valor_centavos is not none else '—' }}</td>
+          <td>{% if i.situacao == 'pago' %}<span class="pastilha ok">concluída</span>
+              {% elif i.situacao == 'lido' %}<span class="pastilha pendente">fatura lida</span>
+              {% else %}<span class="apagado" style="font-size:.78rem">previsto{% if i.origem %} · base {{ curto(i.origem) }}{% elif i.valor_centavos is not none %} · do cadastro{% else %}, sem valor{% endif %}</span>{% endif %}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="3" class="apagado">nada neste mês</td></tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+  </div>
+  <div>
+    <h3>Não recorrentes · <span class="valor-marca">{{ real(x.total_nao_recorrentes) }}</span></h3>
+    <div class="cartao rolagem sem-recuo"><table class="rel">
+      <thead><tr><th>Compra</th><th>Parcela</th><th class="num">Valor</th><th class="num">Da reserva</th></tr></thead>
+      <tbody>
+      {% for i in x.nao_recorrentes %}
+        <tr>
+          <td><a href="/lancamentos/{{ i.lancamento.id }}?competencia={{ x.competencia }}">{{ i.lancamento.descricao }}</a></td>
+          <td>{{ i.parcela.rotulo }}</td>
+          <td class="num">{{ i.parcela.valor | moeda }}</td>
+          <td class="num apagado">{{ ('− ' ~ real(i.coberto_centavos)) if i.coberto_centavos }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="4" class="apagado">nada neste mês</td></tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+  </div>
+  <div>
+    <h3>Reservas · <span class="valor-marca">{{ real(x.total_aportes) }}</span></h3>
+    <div class="cartao rolagem sem-recuo"><table class="rel">
+      <thead><tr><th>Reserva</th><th class="num">Aporte</th><th class="num">Saldo no fim do mês</th></tr></thead>
+      <tbody>
+      {% for i in x.reservas %}
+        <tr>
+          <td>{{ i.reserva.descricao }}</td>
+          <td class="num">{{ real(i.aporte_centavos) if i.aporte_centavos }}</td>
+          <td class="num">{{ real(i.saldo_centavos) }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="3" class="apagado">nada neste mês</td></tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+  </div>
+</div>
+{% endblock %}

@@ -1019,6 +1019,173 @@ def _abrir_outlook() -> Any:
     raise ErroEmail(f"{MENSAGEM_SEM_OUTLOOK} Tentativas: {' | '.join(tentativas)}")
 
 
+# --------------------------------------------------------------------------- #
+# O Outlook clássico que o painel acorda
+# --------------------------------------------------------------------------- #
+# O COM só existe no Outlook clássico; o usuário trabalha no novo. A cada
+# rascunho o painel acorda o clássico, sem janela, e o mantém de pé uns 90 s
+# para o rascunho subir ao servidor. Nesse intervalo o clássico abria sozinho a
+# caixinha "N Lembrete(s)" (com o ícone antigo do Outlook), cheia de reuniões
+# atrasadas, e ela ficava na tela até alguém fechar.
+#
+# Duas medidas, só quando foi o painel que acordou o clássico (se o usuário o
+# abriu por conta própria, a caixinha é dele e nada aqui mexe):
+#   1. a caixinha é fechada assim que aparece — o mesmo que clicar no X: nenhum
+#      lembrete é descartado nem adiado, eles seguem valendo no Outlook novo;
+#   2. passado o tempo de sincronizar, o clássico é encerrado (`Quit`) em vez
+#      de ficar à toa na barra de tarefas.
+
+_TITULO_LEMBRETES = re.compile(r"^\s*\d+\s+(lembrete|reminder)", re.IGNORECASE)
+
+_trava_classico = threading.Lock()
+_classico = {"do_painel": False, "em_uso": 0}
+
+
+def _pids_do_classico() -> list[int] | None:
+    """PIDs do OUTLOOK.EXE em execução; `None` se não deu para saber."""
+    try:
+        import psutil
+    except ImportError:
+        return None
+    pids: list[int] = []
+    for processo in psutil.process_iter(["name"]):
+        try:
+            if (processo.info.get("name") or "").lower() == "outlook.exe":
+                pids.append(processo.pid)
+        except Exception:  # noqa: BLE001 — processo que sumiu no meio
+            continue
+    return pids
+
+
+def _anotar_quem_acordou() -> None:
+    """
+    Chamado ANTES de conectar: se o clássico não está rodando, quem vai
+    acordá-lo é o painel. Na dúvida (sem `psutil`) não anota nada — e aí
+    nada é fechado nem encerrado, que é o comportamento antigo.
+    """
+    pids = _pids_do_classico()
+    with _trava_classico:
+        if pids == []:
+            _classico["do_painel"] = True
+
+
+def _fechar_caixa_de_lembretes() -> int:
+    """
+    Fecha a caixinha de lembretes do clássico acordado pelo painel.
+
+    Manda WM_CLOSE (o X da janela) só para janelas visíveis do OUTLOOK.EXE com
+    título "N Lembrete(s)". Não usa `Reminder.Dismiss()` de propósito: isso
+    descartaria os lembretes na caixa do usuário, e eles valem também no
+    Outlook novo.
+
+    Returns:
+        Quantas janelas foram fechadas.
+    """
+    if not _classico["do_painel"]:
+        return 0
+    pids = set(_pids_do_classico() or ())
+    if not pids:
+        return 0
+    try:
+        import win32con
+        import win32gui
+        import win32process
+    except ImportError:
+        return 0
+
+    alvos: list[int] = []
+
+    def avaliar(janela: int, _: Any) -> bool:
+        try:
+            if not win32gui.IsWindowVisible(janela):
+                return True
+            _, pid = win32process.GetWindowThreadProcessId(janela)
+            if pid in pids and _TITULO_LEMBRETES.match(win32gui.GetWindowText(janela) or ""):
+                alvos.append(janela)
+        except Exception:  # noqa: BLE001 — janela que fechou no meio
+            pass
+        return True
+
+    try:
+        win32gui.EnumWindows(avaliar, None)
+    except Exception as exc:  # noqa: BLE001 — fechar a caixinha é conforto
+        log.debug("não consegui listar as janelas do Outlook: %s", _descrever_erro(exc))
+        return 0
+    for janela in alvos:
+        try:
+            win32gui.PostMessage(janela, win32con.WM_CLOSE, 0, 0)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("não consegui fechar a caixinha de lembretes: %s", _descrever_erro(exc))
+    if alvos:
+        log.info("caixinha de lembretes do Outlook clássico fechada (nada descartado)")
+    return len(alvos)
+
+
+def _esvazia_itens_excluidos_ao_sair() -> bool:
+    """
+    Se o clássico está configurado para esvaziar Itens Excluídos ao sair.
+
+    Com essa opção ligada, encerrar o clássico apagaria de vez o que está em
+    Itens Excluídos — na caixa do servidor, que é a mesma do Outlook novo. Aí
+    o painel não encerra; prefere deixar o clássico na barra de tarefas.
+    Na dúvida, responde que sim.
+    """
+    try:
+        import winreg
+    except ImportError:
+        return True
+    chaves = (
+        r"Software\Policies\Microsoft\Office\16.0\Outlook\Preferences",
+        r"Software\Microsoft\Office\16.0\Outlook\Preferences",
+    )
+    for caminho in chaves:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, caminho) as chave:
+                valor, _ = winreg.QueryValueEx(chave, "EmptyTrash")
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        return bool(valor)
+    return False  # sem a opção gravada vale o padrão do Outlook: desligada
+
+
+def _encerrar_classico_do_painel(aplicacao: Any) -> bool:
+    """
+    Encerra o clássico se foi o painel que o acordou e ninguém mais o usa.
+
+    Não encerra quando: outra espera de sincronização ainda está correndo
+    (rascunhos em sequência), há janela do usuário aberta nele (Explorer ou
+    Inspector), ou ele esvaziaria Itens Excluídos ao sair.
+    """
+    with _trava_classico:
+        if not _classico["do_painel"] or _classico["em_uso"] > 0:
+            return False
+        try:
+            em_uso = int(aplicacao.Explorers.Count) + int(aplicacao.Inspectors.Count)
+        except Exception as exc:  # noqa: BLE001 — sem saber, não encerra
+            log.debug("não consegui ver as janelas do Outlook: %s", _descrever_erro(exc))
+            return False
+        if em_uso:
+            log.info("Outlook clássico com janela aberta pelo usuário — fica aberto")
+            _classico["do_painel"] = False
+            return False
+        if _esvazia_itens_excluidos_ao_sair():
+            log.warning(
+                "o Outlook clássico está para esvaziar Itens Excluídos ao sair — "
+                "o painel não vai encerrá-lo"
+            )
+            return False
+        try:
+            aplicacao.Quit()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("não consegui encerrar o Outlook clássico: %s", _descrever_erro(exc))
+            return False
+        _classico["do_painel"] = False
+        log.info("Outlook clássico encerrado (tinha sido aberto só para o rascunho)")
+        return True
+
+
 _OL_PARA = 1   # OlMailRecipientType.olTo
 _OL_COPIA = 2  # OlMailRecipientType.olCC
 
@@ -1081,83 +1248,98 @@ def _montar_mensagem(
         "sincronizando": bool, "caixa_de_saida": int | None}`.
     """
     with _com_inicializado():
-        aplicacao = _abrir_outlook()
-        mensagem = aplicacao.CreateItem(ITEM_DE_EMAIL)      # posicional
-        # Destinatário um a um e CONFERIDO no catálogo da empresa. Com
-        # `mensagem.To = "a@x; b@x"` o rascunho ficava com o texto solto, sem
-        # endereço de verdade por trás: o Outlook novo mostrava
-        # `"a@x" <undefined>` e era preciso redigitar cada um para virar
-        # `"Nome Sobrenome" <a@x>`.
-        nao_conferidos = _incluir_destinatarios(mensagem, para, _OL_PARA)
-        nao_conferidos += _incluir_destinatarios(mensagem, copia, _OL_COPIA)
-        if nao_conferidos:
-            log.warning(
-                "o Outlook não achou no catálogo de endereços: %s — confira no rascunho",
-                ", ".join(nao_conferidos),
-            )
-        mensagem.Subject = assunto
-        if html:
-            for cid, caminho in imagens:
-                # POSICIONAL: Source, Type (1 = olByValue), Position, DisplayName.
-                imagem = mensagem.Attachments.Add(str(caminho), 1, 0, Path(caminho).name)
-                imagem.PropertyAccessor.SetProperty(_PROP_CONTENT_ID, cid)
-                try:
-                    imagem.PropertyAccessor.SetProperty(_PROP_ANEXO_OCULTO, True)
-                except Exception:  # sem isso a figura só aparece também como anexo
-                    log.debug("não consegui ocultar a imagem %s da lista de anexos", cid)
-            mensagem.HTMLBody = html
-        else:
-            mensagem.Body = corpo
-
-        for caminho in anexos:
-            # POSICIONAL. Jamais `Attachments.Add(Source=...)`.
-            mensagem.Attachments.Add(str(caminho))
-            log.info("anexo incluído na mensagem: %s", Path(caminho).name)
-
-        mensagem.Save()
-
+        if not enviar:
+            _anotar_quem_acordou()  # antes de conectar: depois o clássico já está de pé
+        with _trava_classico:
+            _classico["em_uso"] += 1  # a espera de outro rascunho não encerra no meio
         try:
-            entry_id = str(mensagem.EntryID)
-        except Exception:
-            entry_id = ""
-
-        exibida = False
-        if abrir and not enviar:
-            # Abrir a janela de algo que já foi despachado não faz sentido.
-            try:
-                mensagem.Display(False)                     # posicional, não-modal
-                exibida = True
-            except Exception as exc:  # janela é conforto, não requisito
-                log.warning("não consegui abrir a janela do rascunho: %s", _descrever_erro(exc))
-
-        if enviar:
-            mensagem.Send()
-            if _ainda_na_caixa_de_saida(aplicacao, assunto):
-                raise ErroEmail(
-                    "o Outlook aceitou a mensagem mas ela ficou parada na Caixa "
-                    "de Saída — não foi transmitida. Acontece quando só o "
-                    "Outlook novo está aberto: o Send() do COM entrega ao perfil "
-                    "clássico, que não fica rodando para esvaziar a fila. Abra a "
-                    "Caixa de Saída do Outlook clássico e decida o que fazer com "
-                    "ela, e volte email.enviar_automaticamente para false."
-                )
-            log.info("mensagem despachada para %s — assunto %r", para, assunto)
-
-        sincronizando = False
-        na_fila: int | None = None
-        if not enviar and segundos_sincronizar > 0:
-            na_fila = _itens_na_caixa_de_saida(aplicacao)
-            if na_fila:
-                # Manter o clássico de pé dá a ele a chance de transmitir a
-                # fila — e o que estava lá eram faturas já reenviadas pelo
-                # Outlook novo. Melhor um rascunho que não sobe que um e-mail
-                # em dobro para o financeiro.
+            aplicacao = _abrir_outlook()
+            mensagem = aplicacao.CreateItem(ITEM_DE_EMAIL)      # posicional
+            # Destinatário um a um e CONFERIDO no catálogo da empresa. Com
+            # `mensagem.To = "a@x; b@x"` o rascunho ficava com o texto solto, sem
+            # endereço de verdade por trás: o Outlook novo mostrava
+            # `"a@x" <undefined>` e era preciso redigitar cada um para virar
+            # `"Nome Sobrenome" <a@x>`.
+            nao_conferidos = _incluir_destinatarios(mensagem, para, _OL_PARA)
+            nao_conferidos += _incluir_destinatarios(mensagem, copia, _OL_COPIA)
+            if nao_conferidos:
                 log.warning(
-                    "%d mensagem(ns) na Caixa de Saída do Outlook clássico — não "
-                    "vou manter o Outlook aberto para o rascunho subir", na_fila,
+                    "o Outlook não achou no catálogo de endereços: %s — confira no rascunho",
+                    ", ".join(nao_conferidos),
                 )
+            mensagem.Subject = assunto
+            if html:
+                for cid, caminho in imagens:
+                    # POSICIONAL: Source, Type (1 = olByValue), Position, DisplayName.
+                    imagem = mensagem.Attachments.Add(str(caminho), 1, 0, Path(caminho).name)
+                    imagem.PropertyAccessor.SetProperty(_PROP_CONTENT_ID, cid)
+                    try:
+                        imagem.PropertyAccessor.SetProperty(_PROP_ANEXO_OCULTO, True)
+                    except Exception:  # sem isso a figura só aparece também como anexo
+                        log.debug("não consegui ocultar a imagem %s da lista de anexos", cid)
+                mensagem.HTMLBody = html
             else:
-                sincronizando = _segurar_para_sincronizar(segundos_sincronizar)
+                mensagem.Body = corpo
+
+            for caminho in anexos:
+                # POSICIONAL. Jamais `Attachments.Add(Source=...)`.
+                mensagem.Attachments.Add(str(caminho))
+                log.info("anexo incluído na mensagem: %s", Path(caminho).name)
+
+            mensagem.Save()
+
+            try:
+                entry_id = str(mensagem.EntryID)
+            except Exception:
+                entry_id = ""
+
+            exibida = False
+            if abrir and not enviar:
+                # Abrir a janela de algo que já foi despachado não faz sentido.
+                try:
+                    mensagem.Display(False)                     # posicional, não-modal
+                    exibida = True
+                except Exception as exc:  # janela é conforto, não requisito
+                    log.warning("não consegui abrir a janela do rascunho: %s", _descrever_erro(exc))
+
+            if enviar:
+                mensagem.Send()
+                if _ainda_na_caixa_de_saida(aplicacao, assunto):
+                    raise ErroEmail(
+                        "o Outlook aceitou a mensagem mas ela ficou parada na Caixa "
+                        "de Saída — não foi transmitida. Acontece quando só o "
+                        "Outlook novo está aberto: o Send() do COM entrega ao perfil "
+                        "clássico, que não fica rodando para esvaziar a fila. Abra a "
+                        "Caixa de Saída do Outlook clássico e decida o que fazer com "
+                        "ela, e volte email.enviar_automaticamente para false."
+                    )
+                log.info("mensagem despachada para %s — assunto %r", para, assunto)
+
+            sincronizando = False
+            na_fila: int | None = None
+            if not enviar and segundos_sincronizar > 0:
+                na_fila = _itens_na_caixa_de_saida(aplicacao)
+                if na_fila:
+                    # Manter o clássico de pé dá a ele a chance de transmitir a
+                    # fila — e o que estava lá eram faturas já reenviadas pelo
+                    # Outlook novo. Melhor um rascunho que não sobe que um e-mail
+                    # em dobro para o financeiro.
+                    log.warning(
+                        "%d mensagem(ns) na Caixa de Saída do Outlook clássico — não "
+                        "vou manter o Outlook aberto para o rascunho subir", na_fila,
+                    )
+                else:
+                    sincronizando = _segurar_para_sincronizar(segundos_sincronizar)
+        finally:
+            with _trava_classico:
+                _classico["em_uso"] -= 1
+
+        if not enviar:
+            _fechar_caixa_de_lembretes()
+            if not sincronizando:
+                # Sem espera, o clássico já pode sair — e sair é o que se quer
+                # com Caixa de Saída cheia, para nada ser transmitido.
+                _encerrar_classico_do_painel(aplicacao)
 
     return {
         "entry_id": entry_id,
@@ -1222,11 +1404,23 @@ def _segurar_para_sincronizar(segundos: int) -> bool:
                 log.warning("não consegui segurar o Outlook para sincronizar: %s", exc)
                 pronto.set()
                 return
+            with _trava_classico:
+                _classico["em_uso"] += 1  # rascunho seguinte não encerra no meio
             conseguiu.append(True)
             pronto.set()
-            time.sleep(segundos)
-            del aplicacao  # solta a referência; o Outlook pode fechar
+            try:
+                # A caixinha de lembretes surge alguns segundos depois de o
+                # clássico acordar, por isso a conferência se repete na espera.
+                fim = time.monotonic() + segundos
+                while time.monotonic() < fim:
+                    _fechar_caixa_de_lembretes()
+                    time.sleep(min(1.0, max(0.0, fim - time.monotonic())))
+            finally:
+                with _trava_classico:
+                    _classico["em_uso"] -= 1
             log.info("Outlook liberado após %d s de sincronização do rascunho", segundos)
+            _encerrar_classico_do_painel(aplicacao)
+            del aplicacao  # solta a referência; o Outlook pode fechar
 
     threading.Thread(target=segurar, name="outlook-sincronizar", daemon=True).start()
     pronto.wait(30)

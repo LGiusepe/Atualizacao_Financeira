@@ -104,7 +104,13 @@
   </div>
   {% if processo.editavel %}
   <details style="margin-top:.9rem">
-    <summary style="cursor:pointer;font-size:.86rem;color:var(--suave)">Trocar o nome do arquivo, a pasta ou o caminho no OneDrive (só até a planilha ser gerada)</summary>
+    <summary style="cursor:pointer;font-size:.86rem;color:var(--suave)">Trocar o nome do arquivo, a pasta ou o caminho no OneDrive (só até a publicação)</summary>
+    {% if processo.planilha_gerada %}
+    <p class="explica" style="margin:.6rem 0 0;font-size:.82rem">A planilha já foi gerada com o nome atual.
+      Ao salvar um nome ou caminho diferente, o que foi gerado vai para a subpasta
+      <span class="mono">substituidos</span> da bancada (nada é apagado) e as etapas 3 a 7 voltam a
+      ficar pendentes — os documentos enviados ficam. Depois é só refazer a partir da etapa 3.</p>
+    {% endif %}
     <form method="post" action="/lancamentos/{{ l.id }}/processo" style="margin-top:.7rem">
       <input type="hidden" name="competencia" value="{{ competencia }}">
       {{ campos_processo(processo_curto, processo_pasta, processo_raiz) }}
@@ -160,7 +166,7 @@
 <h2 id="editar">Editar</h2>
 <form method="post" action="/lancamentos/{{ l.id }}" class="cartao">
   <input type="hidden" name="competencia" value="{{ competencia }}">
-  {{ formulario.campos(l, cartoes, cartoes_todos, reservas_ativas, reservas_todas, FORMAS, MAXIMO_PARCELAS, BENEFICIARIOS, PAGANTES, hoje, NATUREZAS) }}
+  {{ formulario.campos(l, cartoes, cartoes_todos, reservas_ativas, reservas_todas, FORMAS, MAXIMO_PARCELAS, BENEFICIARIOS, PAGANTES, hoje, NATUREZAS, MOTIVOS, PASTAS_AUTORIZACOES) }}
   <div class="barra-acoes"><button class="principal" type="submit">Salvar alterações</button></div>
 </form>
 

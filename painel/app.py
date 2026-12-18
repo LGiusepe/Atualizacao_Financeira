@@ -1891,7 +1891,7 @@ def _resolver_beneficiario(form) -> tuple[str | None, Beneficiario | None]:
         nome=nome, cnpj=_formatar_inscricao(inscricao),
         contato=texto("novo_contato") or None, telefone=texto("novo_telefone") or None,
         banco=texto("novo_banco") or None, agencia=texto("novo_agencia") or None,
-        conta=texto("novo_conta") or None,
+        conta=texto("novo_conta") or None, pasta=texto("novo_pasta") or None,
     )
     return novo.nome, novo
 
@@ -1914,7 +1914,7 @@ def _campos_do_lancamento(form) -> dict:
     """
     campos: dict = {}
     for nome in ("descricao", "valor", "forma", "parcelas",
-                 "pagante", "observacao"):
+                 "pagante", "observacao", "motivo"):
         if nome in form:
             campos[nome] = str(form.get(nome) or "")
     if "data_compra" in form:
@@ -1949,6 +1949,8 @@ def _contexto_lancamentos(request: Request, competencia: Competencia) -> dict:
         "erro": request.query_params.get("erro", ""),
         "hoje": date.today(),
         "NATUREZAS": naturezas_orc.opcoes(),
+        "MOTIVOS": processo_nr.motivos_sugeridos(),
+        "PASTAS_AUTORIZACOES": _pastas_de_autorizacoes(),
     }
 
 
@@ -1976,6 +1978,45 @@ def tela_previsao(request: Request, meses: int = 12):
             "aberto": request.query_params.get("mes", str(competencia)),
             "e_mes_atual": competencia == Competencia.atual(),
             "centavos_em_reais": orc.reais,
+        },
+    )
+
+
+@app.get("/previsao/grade", response_class=HTMLResponse)
+def tela_previsao_grade(request: Request, meses: int = 12):
+    """
+    A Previsão do app do portal: meses nas colunas, uma linha por tipo, e o
+    detalhe do mês escolhido embaixo. As Métricas (/previsao) mostram os
+    mesmos números em lista, mês a mês.
+    """
+    competencia = competencia_de(request)
+    bruto = request.query_params.get("de", "")
+    try:
+        inicio = Competencia.de_texto(bruto) if bruto else competencia
+    except ValueError:
+        inicio = competencia
+    meses = meses if meses in (6, 12, 18, 24) else 12
+    try:
+        grade = previsao_orc.montar(inicio, meses)
+    except ErroConfiguracao as exc:
+        return templates.TemplateResponse(
+            request, "configuracao_pendente.html",
+            {**contexto_base(request, competencia), "erro": str(exc)},
+        )
+    pedido = request.query_params.get("mes", "")
+    escolhido = next((m for m in grade if str(m.competencia) == pedido), grade[0])
+    return templates.TemplateResponse(
+        request,
+        "previsao_grade.html",
+        {
+            **contexto_base(request, competencia),
+            "grade": grade,
+            "inicio": inicio,
+            "meses": meses,
+            "escolhido": escolhido,
+            "soma": {campo: sum(getattr(m, campo) for m in grade) for campo in (
+                "total", "total_recorrentes", "recorrentes_previstos",
+                "total_nao_recorrentes", "coberto_por_reserva", "total_aportes")},
         },
     )
 
@@ -2542,6 +2583,9 @@ COLUNAS_BENEFICIARIO = [
     {"campo": "banco", "rotulo": "Banco", "largura": 150},
     {"campo": "agencia", "rotulo": "Agência", "largura": 100},
     {"campo": "conta", "rotulo": "Conta", "largura": 120},
+    # 17/12/2026: onde a compra avulsa deste beneficiário nasce no OneDrive.
+    {"campo": "pasta", "rotulo": "Pasta no OneDrive", "largura": 300,
+     "exemplo": "TI/Fornecedor"},
 ]
 
 
@@ -3605,6 +3649,7 @@ def tela_beneficiarios(request: Request, guardado: str = ""):
             "colunas": COLUNAS_BENEFICIARIO,
             "chave_larguras": "beneficiarios",
             "itens": [asdict(b) for b in beneficiarios()],
+            "pastas_beneficiarios": _pastas_dos_beneficiarios(),
             "guardado": guardado,
             "nota": (
                 "Campo deixado em branco não é escrito na planilha: a célula "
@@ -3615,6 +3660,27 @@ def tela_beneficiarios(request: Request, guardado: str = ""):
             ),
         },
     )
+
+
+def _pastas_de_autorizacoes() -> list[str]:
+    """Sugestões do campo "Pasta no OneDrive"; sem OneDrive, lista vazia."""
+    try:
+        return sorted(processo_nr.pastas_de_autorizacoes(), key=str.casefold)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("não consegui listar as pastas de autorizações: %s", exc)
+        return []
+
+
+def _pastas_dos_beneficiarios() -> list[dict]:
+    """A seção "Onde cada beneficiário arquiva"; sem OneDrive, fica de fora."""
+    try:
+        situacao = processo_nr.situacao_das_pastas(beneficiarios())
+    except Exception as exc:  # noqa: BLE001 — a tabela abre mesmo sem a seção
+        log.warning("não consegui listar as pastas dos beneficiários: %s", exc)
+        return []
+    for linha, item in enumerate(situacao):
+        item["linha"] = linha
+    return situacao
 
 
 @app.post("/configuracao/beneficiarios")

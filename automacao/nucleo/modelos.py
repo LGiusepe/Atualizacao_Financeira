@@ -200,6 +200,12 @@ class DadosAutorizacao:
     #: em I42). Só o modelo de compra não recorrente tem esse campo; nas
     #: contas do registro fica vazio e a célula não é tocada.
     cartao: str | None = None
+    #: Compra não recorrente paga SEM cartão (transferência, PIX, boleto):
+    #: a linha 42 vira "CONTA" (H42), o tipo de conta (I42, lista TIPOCONTA
+    #: do modelo — "CC") e a conta do beneficiário (J42), como na autorização
+    #: feita à mão. Sem isto ficava o "Cartão ...1234" que o modelo traz da
+    #: compra de onde foi copiado (17/12/2026). Vazio: a linha não é tocada.
+    tipo_conta: str | None = None
 
     @classmethod
     def de_dict(cls, dados: dict | None) -> DadosAutorizacao:
@@ -296,6 +302,12 @@ class Beneficiario:
     banco: str | None = None
     agencia: str | None = None
     conta: str | None = None
+    #: Onde ficam as autorizações deste beneficiário, relativo a
+    #: "Autorizações de pagamento" — "TI/Serviços/Fulano". A compra
+    #: não recorrente nasce nesta pasta em vez de TI/<primeira palavra>.
+    #: Pedido de 17/12/2026: muitos beneficiários já tinham pasta feita à mão
+    #: em outro lugar, e a compra pelo painel abria uma pasta nova em TI.
+    pasta: str | None = None
     # Meio de pagamento NÃO mora aqui: muda de uma fatura para outra do mesmo
     # fornecedor, então é escolhido na etapa da autorização.
 

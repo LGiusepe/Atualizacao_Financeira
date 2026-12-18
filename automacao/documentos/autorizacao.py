@@ -78,6 +78,35 @@ CELULAS: dict[str, str] = {
     "cartao": "J42",
 }
 
+#: A linha 42 quando o pagamento não é no cartão, como na autorização feita à
+#: mão: rótulo em H42, tipo de conta em I42 e a conta em J42. A conta é o
+#: VLOOKUP do beneficiário na coluna 7 da tabela, irmão dos de banco (E42,
+#: coluna 5) e agência (G42, coluna 6).
+CELULA_BANCO = "E42"
+CELULAS_LINHA_CONTA = {"rotulo": "H42", "tipo": "I42", "conta": "J42"}
+_COLUNA_BANCO, _COLUNA_CONTA = 5, 7
+
+
+def _linha_da_conta(ws: Worksheet, tipo: str) -> dict[str, Any]:
+    """
+    O que escrever em H42/I42/J42 para pagamento em conta.
+
+    A fórmula de J42 é a de E42 (banco) com a coluna trocada para a da conta:
+    assim usa a mesma tabela e o mesmo intervalo que o modelo já usa. Sem
+    VLOOKUP em E42, a conta fica de fora — melhor a célula como está do que
+    uma fórmula inventada.
+    """
+    linha: dict[str, Any] = {CELULAS_LINHA_CONTA["rotulo"]: "CONTA",
+                             CELULAS_LINHA_CONTA["tipo"]: tipo}
+    banco = ws[ancora_mesclada(ws, CELULA_BANCO)].value
+    if _tem_formula(banco):
+        trocada, n = re.subn(rf"([,;]\s*){_COLUNA_BANCO}(\s*[,;)])",
+                             rf"\g<1>{_COLUNA_CONTA}\g<2>", str(banco), count=1)
+        if n:
+            linha[CELULAS_LINHA_CONTA["conta"]] = trocada
+    return linha
+
+
 #: Campos que são explicitamente um valor — os únicos autorizados a
 #: sobrescrever uma célula que porventura contenha fórmula.
 CAMPOS_VALOR: frozenset[str] = frozenset({"valor", "vencimento", "numero_documento"})
@@ -1385,6 +1414,21 @@ def preencher(
         escritas[ancora_mesclada(ws, coordenada)] = conteudo
         if mudanca is not None:
             alteracoes[ancora_mesclada(ws, coordenada)] = mudanca
+
+    # Compra não recorrente paga sem cartão: "CONTA / CC / conta" na linha 42.
+    # Vem ANTES dos socorros de propósito: a conta entra como VLOOKUP, e é o
+    # socorro do beneficiário que a resolve quando a tabela do modelo não o tem.
+    if dados.tipo_conta:
+        for coordenada, conteudo in _linha_da_conta(ws, dados.tipo_conta).items():
+            try:
+                mudanca = escrever(ws, coordenada, conteudo)
+            except CelulaProtegida as erro:
+                avisos.append(f"linha da conta (42) não escrita: {erro}")
+                registrador.warning("%s: %s", conta.id, erro)
+                continue
+            escritas[ancora_mesclada(ws, coordenada)] = conteudo
+            if mudanca is not None:
+                alteracoes[ancora_mesclada(ws, coordenada)] = mudanca
 
     # Pagante do cadastro: se a tabela do template não conhece o nome atual,
     # o CNPJ entra no lugar da fórmula em vez de virar #N/D.

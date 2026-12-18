@@ -23,7 +23,7 @@
   <summary style="cursor:pointer;font-weight:600">+ Novo lançamento</summary>
   <form method="post" action="/lancamentos/novo" style="margin-top:.9rem">
     <input type="hidden" name="competencia" value="{{ competencia }}">
-    {{ formulario.campos(None, cartoes, cartoes_todos, reservas_ativas, reservas_todas, FORMAS, MAXIMO_PARCELAS, BENEFICIARIOS, PAGANTES, hoje, NATUREZAS) }}
+    {{ formulario.campos(None, cartoes, cartoes_todos, reservas_ativas, reservas_todas, FORMAS, MAXIMO_PARCELAS, BENEFICIARIOS, PAGANTES, hoje, NATUREZAS, MOTIVOS, PASTAS_AUTORIZACOES) }}
     <div class="barra-acoes"><button class="principal" type="submit">Gravar lançamento</button></div>
   </form>
 </details>

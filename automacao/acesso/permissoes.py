@@ -68,7 +68,7 @@ TELAS: tuple[Tela, ...] = (
          ("/", "/conta", "/recarregar")),
     Tela("auditoria", "Log", "o histórico do que a automação fez",
          ("/auditoria",)),
-    Tela("previsao", "Métricas",
+    Tela("previsao", "Previsão e Métricas",
          "a previsão orçamentária: recorrentes, não recorrentes e reservas, mês a mês", ("/previsao",)),
     Tela("lancamentos", "Avulsos",
          "compras sem vínculo com o mês, parcelas de cartão e reservas", ("/lancamentos",)),

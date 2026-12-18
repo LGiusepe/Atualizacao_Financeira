@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block titulo %}Relatório · previsão orçamentária{% endblock %}
+{% block classe_main %}largo{% endblock %}
 
 {% block conteudo %}
 <style>
@@ -42,35 +43,66 @@
   table.rel .parcela.mensal{background:var(--pendente-fraco);color:var(--suave)}
   table.rel .tipo{font-size:.7rem;text-transform:uppercase;letter-spacing:.04em;
     color:var(--suave);font-weight:600}
+
+  /* 17/12/2026: o formato do app do portal — uma tabela corrida com as
+     colunas da planilha do financeiro (natureza 1 e 2 separadas, mês,
+     regional, cooperativa e tipo), cabeçalho preso ao rolar, e o resumo por
+     mês embaixo. As cores continuam as do painel. */
+  .cartao.sem-recuo{padding:0;overflow:auto}
+  .cartao.sem-recuo table th:first-child,.cartao.sem-recuo table td:first-child{padding-left:.8rem}
+  .cartao.sem-recuo table th:last-child,.cartao.sem-recuo table td:last-child{padding-right:.8rem}
+  .cartao.tabela-alta{max-height:62vh}
+  table.rel thead th{position:sticky;top:0;z-index:1;background:var(--fundo-forte);
+    text-transform:uppercase;letter-spacing:.03em;font-size:.72rem;padding-top:.6rem;padding-bottom:.6rem}
+  table.rel tfoot td{font-weight:650;background:var(--fundo-forte)}
+  table.rel.corrido{font-size:.8rem}
+  table.rel.corrido td,table.rel.corrido th{padding:.45rem .45rem}
+  table.rel.corrido .obs{min-width:13rem;color:var(--texto);font-size:.78rem}
+  table.rel .previsto{font-style:italic}
+  table.rel tbody tr:hover td{background:var(--acento-fraco)}
+  table.rel a{color:var(--texto);text-decoration:none}
+  table.rel a:hover{color:var(--acento);text-decoration:underline}
+  /* Vencimento, parcela e mês são curtos: quebrados em duas linhas
+     pareciam dois valores. A NF às vezes é texto e ganha teto de largura. */
+  table.rel.corrido td:nth-child(2),table.rel.corrido td:nth-child(8),
+  table.rel.corrido td:nth-child(9){white-space:nowrap}
+  table.rel.corrido td:nth-child(6){min-width:5.5rem;max-width:9rem;overflow-wrap:break-word}
+  .titulo-detalhe{font-size:1rem;margin:1.4rem 0 .6rem}
+  /* Tipo da linha: as cores da legenda das Métricas. */
+  .tag{display:inline-block;padding:.05rem .5rem;border-radius:999px;font-size:.72rem;
+    font-weight:600;white-space:nowrap}
+  .tag.recorrente{background:var(--acento-fraco);color:var(--acento)}
+  .tag.nao_recorrente{background:var(--atencao-fraco);color:var(--atencao)}
+  .tag.reserva{background:var(--ok-fraco);color:var(--ok)}
 </style>
 
 <h1>Relatório</h1>
 <p class="sub">
-  A previsão orçamentária em tabela, um pagamento por linha — as mesmas
-  colunas da planilha que o financeiro usa, com a <strong>parcela</strong> de
-  cada valor: compra de R$ 1.000,00 em 10x aparece como R$ 100,00, parcela
-  1/10, 2/10… A planilha baixada repete esta tabela, com uma aba de resumo.
+  Um pagamento por linha, com as colunas da planilha do financeiro e a
+  <strong>parcela</strong> de cada valor. A planilha baixada repete esta
+  tabela, com uma aba de resumo.
 </p>
 
 <form class="cartao filtro-rel" method="get" action="/relatorio" data-sem-carregar>
   <input type="hidden" name="competencia" value="{{ competencia }}">
   <div>
     <label for="rel-de">De</label>
-    <input id="rel-de" type="month" name="de" value="{{ rel.inicio }}" required>
+    <input id="rel-de" type="month" name="de" value="{{ rel.inicio }}" required onchange="this.form.submit()">
   </div>
   <div>
     <label for="rel-ate">Até</label>
-    <input id="rel-ate" type="month" name="ate" value="{{ rel.fim }}" required>
+    <input id="rel-ate" type="month" name="ate" value="{{ rel.fim }}" required onchange="this.form.submit()">
   </div>
   <div class="tipos" role="group" aria-label="O que entra no relatório">
     {% for chave, rotulo in TIPOS_RELATORIO.items() %}
       {# O mesmo interruptor redondo de Faturas ativas (pedido de 25/11/2026). #}
       <label><input type="checkbox" name="tipo" value="{{ chave }}" class="interruptor"
-             {{ 'checked' if chave in rel.tipos }}> {{ rotulo }}s</label>
+             {{ 'checked' if chave in rel.tipos }} onchange="this.form.submit()"> {{ rotulo }}s</label>
     {% endfor %}
   </div>
   <div class="acoes">
-    <button type="submit">Atualizar</button>
+    {# O filtro se aplica ao mudar um campo, como no portal. #}
+    <noscript><button type="submit">Atualizar</button></noscript>
     <a class="botao principal-link" href="{{ endereco_planilha }}"
        title="Baixa a planilha deste período (.xlsx). Nada é gravado no OneDrive.">Baixar planilha (.xlsx)</a>
     {% if 'planilha_online' in telas_visiveis %}
@@ -115,62 +147,72 @@
   </div>
 {% endif %}
 
-{% if not rel.linhas %}
-  <div class="cartao"><p class="vazio">Nenhum pagamento previsto no período.</p></div>
-{% else %}
-<div class="cartao rolagem">
-  <table class="rel">
+<div class="cartao rolagem sem-recuo tabela-alta">
+  <table class="rel corrido">
     <thead>
       <tr>
-        <th>#</th><th>Vencimento</th><th>Fornecedor / beneficiário</th>
-        <th>Natureza</th><th>NF</th><th class="num">Valor</th>
-        <th class="centro">Parcela</th><th>Observação</th>
+        <th class="num">#</th><th>Vencimento</th><th>Fornecedor/beneficiário</th>
+        <th>Natureza 1</th><th>Natureza 2</th><th>NF</th><th class="num">Valor</th>
+        <th>Parcela</th><th>Mês</th><th>Regional</th><th>Cooperativa</th>
+        <th>Observação</th><th>Tipo</th>
       </tr>
     </thead>
     <tbody>
-    {% set contagem = namespace(n=0) %}
-    {% for mes in resumo %}
-      {% if mes.linhas %}
-      <tr class="mes-rel"><td colspan="8">{{ mes.competencia.extenso | capitalize }}</td></tr>
-      {% for l in rel.linhas if l.competencia == mes.competencia %}
-      {% set contagem.n = contagem.n + 1 %}
+    {% for l in rel.linhas %}
       <tr>
-        <td class="seq">{{ contagem.n }}</td>
-        <td class="centro">{{ l.vencimento | data_br if l.vencimento else '—' }}</td>
-        <td>
-          {% if l.endereco %}<a href="{{ l.endereco }}" style="text-decoration:none">{{ l.fornecedor }}</a>
-          {% else %}{{ l.fornecedor }}{% endif %}
-          <div class="tipo">{{ TIPOS_RELATORIO[l.tipo] }}</div>
-        </td>
-        <td class="natureza">
-          {%- if l.natureza1 or l.natureza2 -%}
-            <span class="nat2">{{ l.natureza2 or '—' }}</span>{{ l.natureza1 or '—' }}
-          {%- else -%}—{%- endif -%}
-        </td>
-        <td class="mono">{{ l.nf or '—' }}</td>
+        <td class="seq num">{{ loop.index }}</td>
+        <td>{{ l.vencimento | data_br if l.vencimento else '' }}</td>
+        <td>{% if l.endereco %}<a href="{{ l.endereco }}">{{ l.fornecedor }}</a>{% else %}{{ l.fornecedor }}{% endif %}</td>
+        <td>{{ l.natureza1 }}</td>
+        <td>{{ l.natureza2 }}</td>
+        <td>{{ l.nf }}</td>
         <td class="num {{ 'previsto' if l.previsto }}"
             {% if l.previsto %}title="valor previsto, ainda sem fatura lida"{% endif %}>
-          {{ (l.valor_centavos / 100) | moeda if l.valor_centavos is not none else '—' }}</td>
-        <td class="centro"><span class="parcela {{ 'mensal' if l.parcela == 'MENSAL' }}">{{ l.parcela or '—' }}</span></td>
+          {{- (l.valor_centavos / 100) | moeda if l.valor_centavos is not none else '—' -}}</td>
+        <td>{{ l.parcela }}</td>
+        <td>{{ l.competencia.nome_mes[:3] }}/{{ l.competencia.ano }}</td>
+        <td>{{ l.regional }}</td>
+        <td>{{ l.cooperativa }}</td>
         <td class="obs">{{ l.observacao }}</td>
+        <td><span class="tag {{ l.tipo }}">{{ TIPOS_RELATORIO[l.tipo] }}</span></td>
       </tr>
-      {% endfor %}
-      <tr class="subtotal">
-        <td colspan="5">Total de {{ mes.competencia.extenso }}
-          {%- if mes.coberto %} <span class="apagado" style="font-weight:400">(fora {{ (mes.coberto / 100) | moeda }} pagos com reserva)</span>{% endif %}</td>
-        <td class="num">{{ (mes.total / 100) | moeda }}</td>
-        <td colspan="2"></td>
-      </tr>
-      {% endif %}
+    {% else %}
+      <tr><td colspan="13" class="apagado">Nenhum pagamento previsto no período.</td></tr>
     {% endfor %}
     </tbody>
   </table>
 </div>
+
+{% if resumo %}
+<h2 class="titulo-detalhe">Resumo por mês</h2>
+<div class="cartao rolagem sem-recuo">
+  <table class="rel">
+    <thead>
+      <tr><th>Mês</th>
+        {% for chave in rel.tipos %}<th class="num">{{ TIPOS_RELATORIO[chave] }}</th>{% endfor %}
+        <th class="num">Pago com reserva</th><th class="num">Total</th></tr>
+    </thead>
+    <tbody>
+    {% for mes in resumo %}
+      <tr><td>{{ mes.competencia.extenso | capitalize }}</td>
+        {% for chave in rel.tipos %}<td class="num">{{ (mes.por_tipo[chave] / 100) | moeda }}</td>{% endfor %}
+        <td class="num apagado">{{ ('− ' ~ ((mes.coberto / 100) | moeda)) if mes.coberto }}</td>
+        <td class="num"><strong>{{ (mes.total / 100) | moeda }}</strong></td></tr>
+    {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr><td>Total</td>
+        {% for chave in rel.tipos %}<td class="num">{{ ((resumo | map(attribute='por_tipo') | map(attribute=chave) | sum) / 100) | moeda }}</td>{% endfor %}
+        <td class="num">{{ ('− ' ~ ((total_coberto / 100) | moeda)) if total_coberto }}</td>
+        <td class="num">{{ (rel.total / 100) | moeda }}</td></tr>
+    </tfoot>
+  </table>
+</div>
+{% endif %}
 <p class="apagado" style="font-size:.78rem">
-  Valor em cinza é previsto: a fatura do mês ainda não foi lida, então vale o
+  Valor em itálico é previsto: a fatura do mês ainda não foi lida, então vale o
   último valor pago ou o aproximado do cadastro — a observação diz qual.
   Natureza e regional vêm do cadastro da conta; numa compra não recorrente,
   da autorização, depois que ela é gerada.
 </p>
-{% endif %}
 {% endblock %}

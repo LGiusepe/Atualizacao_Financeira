@@ -80,6 +80,14 @@ MEIO_DE_PAGAMENTO = {
 #: "NAO" sem til ficaria fora da validação da célula.
 PGTO_PREVISTO = "NÃO"
 
+#: Tipo de conta (I42) quando o pagamento não é no cartão. "CC" é o primeiro
+#: item da lista TIPOCONTA do modelo e o que a autorização feita à mão traz.
+TIPO_CONTA = "CC"
+
+#: Sugestões do campo Motivo (F26). O modelo traz "MATERIAIS"; o resto entra
+#: pelo que já foi usado nos lançamentos.
+MOTIVOS_SUGERIDOS = ("MATERIAIS", "MANUTENÇÃO DE EQUIPAMENTOS", "SERVIÇOS", "SOFTWARE")
+
 CONCLUIDAS = (Situacao.OK, Situacao.ATENCAO, Situacao.PULADO)
 
 
@@ -267,21 +275,165 @@ def sugerir(lanc: Lancamento, amb=None) -> tuple[str, str, str]:
     prefixo = regras(amb)["prefixo_arquivo"]
     padrao = str(pasta_raiz(amb))
     if lanc.processo_iniciado:
-        return (curto_do_nome(lanc.processo_nome, prefixo), lanc.processo_pasta,
-                str(raiz_do_lancamento(lanc, amb)))
+        atual = (curto_do_nome(lanc.processo_nome, prefixo), lanc.processo_pasta,
+                 str(raiz_do_lancamento(lanc, amb)))
+        # Pasta marcada no cadastro depois de o processo começar (o caso que
+        # motivou o cadastro de pastas, em 17/12/2026): enquanto der para
+        # trocar, o formulário já vem com ela. Só vale ao clicar em Salvar.
+        mapeada = pasta_do_beneficiario(cfg.beneficiario_por_nome(lanc.beneficiario), amb)
+        if (mapeada is not None and (mapeada.name, str(mapeada.parent)) != atual[1:]
+                and nomes_editaveis(lanc)):
+            return primeira_palavra(lanc.beneficiario), mapeada.name, str(mapeada.parent)
+        return atual
     alvo = normalizar(lanc.beneficiario or "")
     if not alvo:
         return "", "", padrao
+    curto = primeira_palavra(lanc.beneficiario)
+    # 1) A pasta marcada no cadastro do beneficiário vale sobre tudo.
+    mapeada = pasta_do_beneficiario(cfg.beneficiario_por_nome(lanc.beneficiario), amb)
+    if mapeada is not None:
+        return curto, mapeada.name, str(mapeada.parent)
+    # 2) A da última compra dele pelo painel.
     for outro in listar_lancamentos():
         if (outro.id != lanc.id and outro.processo_iniciado
                 and normalizar(outro.beneficiario) == alvo):
-            curto = curto_do_nome(outro.processo_nome, prefixo)
-            if curto:
-                return curto, outro.processo_pasta, str(raiz_do_lancamento(outro, amb))
-    curto = limpar_nome(lanc.beneficiario.split()[0]) if lanc.beneficiario.split() else ""
+            anterior = curto_do_nome(outro.processo_nome, prefixo)
+            if anterior:
+                return anterior, outro.processo_pasta, str(raiz_do_lancamento(outro, amb))
+    # 3) Palpite: pasta de TI que começa com a primeira palavra do nome.
     chave = normalizar(curto)
     pasta = next((p for p in pastas_existentes(amb) if normalizar(p).startswith(chave)), curto)
     return curto, pasta, padrao
+
+
+def motivos_sugeridos() -> list[str]:
+    """Os motivos de sempre mais os já usados em lançamentos, sem repetir."""
+    vistos: dict[str, str] = {}
+    try:
+        usados = [l.motivo for l in listar_lancamentos() if l.motivo]
+    except Exception:  # noqa: BLE001 — lista de sugestão não derruba a tela
+        usados = []
+    for m in (*MOTIVOS_SUGERIDOS, *usados):
+        vistos.setdefault(normalizar(m), m)
+    return sorted(vistos.values(), key=str.casefold)
+
+
+def primeira_palavra(nome: str | None) -> str:
+    """
+    A primeira palavra do nome que não é número.
+
+    Razão social de MEI começa pelo CNPJ ("12.345.678 FULANO DE TAL"): a
+    primeira palavra crua batizava a pasta e o arquivo de "12.345.678"
+    (17/12/2026). O nome que se quer ali é o da pessoa.
+    """
+    for palavra in (nome or "").split():
+        if re.search(r"[^\W\d_]", palavra):
+            return limpar_nome(palavra)
+    return limpar_nome((nome or "").split()[0]) if (nome or "").split() else ""
+
+
+def pasta_do_beneficiario(benef, amb=None) -> Path | None:
+    """
+    A pasta do cadastro do beneficiário, absoluta — ou `None` sem cadastro.
+
+    Relativa a "Autorizações de pagamento" ("TI/Serviços/Fulano"),
+    ou absoluta dentro do OneDrive. A pasta do beneficiário pode ainda não
+    existir (a publicação a cria); a de cima precisa, e quem confere é
+    `resolver_raiz` ao iniciar.
+    """
+    bruto = (getattr(benef, "pasta", None) or "").strip().strip('"').strip()
+    if not bruto:
+        return None
+    amb = amb or cfg.ambiente()
+    caminho = Path(os.path.expandvars(bruto.replace("/", os.sep)))
+    if not caminho.is_absolute():
+        caminho = amb.caminhos.autorizacoes / caminho
+    return caminho
+
+
+#: Palavras que não ajudam a achar a pasta de alguém.
+_PALAVRAS_VAZIAS = {
+    "ltda", "eireli", "me", "mei", "epp", "sa", "s/a", "comercio", "comércio", "servicos",
+    "serviços", "de", "da", "do", "das", "dos", "e", "em", "industria", "indústria",
+    "tecnologia", "informatica", "informática", "solucoes", "soluções", "brasil",
+    "telecom", "mobile", "digitais", "consultoria", "plataforma", "comunicacao",
+}
+# Pasta de mês em qualquer das grafias que existem no OneDrive: "11-2026",
+# "03- 2026", "2026-11", "Fornecedor - 2026-02".
+_MES_NO_NOME = re.compile(r"(?<!\d)(\d{1,2}\s*[-_. ]\s*\d{4}|\d{4}\s*[-_. ]\s*\d{1,2})(?!\d)")
+
+
+def _palavras_do_nome(nome: str) -> list[str]:
+    return [p for p in (normalizar(x) for x in re.split(r"[\s./\-]+", nome or ""))
+            if len(p) >= 4 and not p.isdigit() and p not in _PALAVRAS_VAZIAS]
+
+
+def pastas_de_autorizacoes(amb=None, niveis: int = 3) -> list[str]:
+    """
+    As pastas de "Autorizações de pagamento" até `niveis` de profundidade,
+    relativas e com "/". Pastas de mês ("11-2026", "2026-11") não entram nem
+    são abertas — são centenas e não dizem de quem é a pasta. Só lista.
+    """
+    amb = amb or cfg.ambiente()
+    base = amb.caminhos.autorizacoes
+    achadas: list[str] = []
+    nivel = [base]
+    for _ in range(niveis):
+        proximo = []
+        for pasta in nivel:
+            try:
+                filhas = [p for p in pasta.iterdir() if p.is_dir()]
+            except OSError:
+                continue
+            for filha in filhas:
+                if _MES_NO_NOME.search(filha.name):
+                    continue
+                proximo.append(filha)
+                achadas.append(filha.relative_to(base).as_posix())
+        nivel = proximo
+    return achadas
+
+
+def pastas_parecidas(nome: str | None, amb=None, limite: int = 8,
+                     pastas: list[str] | None = None) -> list[str]:
+    """
+    Pastas cujo nome tem alguma palavra do beneficiário — para mapear quem já
+    tinha pasta feita à mão antes do painel. As de mais palavras em comum
+    vêm antes. `pastas` evita varrer o OneDrive de novo para cada nome.
+    """
+    palavras = set(_palavras_do_nome(nome or ""))
+    if not palavras:
+        return []
+    if pastas is None:
+        pastas = pastas_de_autorizacoes(amb)
+    achados = []
+    for relativo in pastas:
+        comuns = palavras & set(_palavras_do_nome(relativo.rsplit("/", 1)[-1]))
+        if comuns:
+            achados.append((len(comuns), relativo))
+    achados.sort(key=lambda a: (-a[0], a[1].count("/"), a[1].casefold()))
+    return [r for _, r in achados[:limite]]
+
+
+def situacao_das_pastas(lista, amb=None) -> list[dict]:
+    """
+    Para a tela de beneficiários: onde cada um arquiva e, para quem ainda não
+    tem pasta marcada, as pastas parecidas que já existem no OneDrive.
+    """
+    amb = amb or cfg.ambiente()
+    pastas = pastas_de_autorizacoes(amb)
+    saida = []
+    for b in lista:
+        caminho = pasta_do_beneficiario(b, amb)
+        saida.append({
+            "nome": b.nome,
+            "pasta": b.pasta or "",
+            "caminho": str(caminho) if caminho else "",
+            "existe": bool(caminho and caminho.is_dir()),
+            "pai_existe": bool(caminho and caminho.parent.is_dir()),
+            "parecidas": [] if caminho else pastas_parecidas(b.nome, amb, 5, pastas),
+        })
+    return saida
 
 
 def _nome_livre(lanc: Lancamento, curto: str, pasta: str, competencia: Competencia, amb,
@@ -351,6 +503,10 @@ def conta_de(lanc: Lancamento, amb=None) -> Conta:
             descricao=lanc.descricao,
             pgto_previsto=PGTO_PREVISTO,
             cartao=f"...{cartao.final}" if cartao and cartao.final else None,
+            # Fora do cartão a linha 42 vira CONTA / CC / conta do beneficiário.
+            tipo_conta=None if lanc.forma == "cartao" else TIPO_CONTA,
+            # MOTIVO (F26): o do lançamento; vazio, fica o do modelo.
+            motivo=lanc.motivo or None,
             # Sem isto o modelo saía com o que já trazia em F29/H29
             # (CUSTOS OPERACIONAIS / SOFTWARE) para toda compra.
             centro_custo=lanc.natureza1 or None,
@@ -403,10 +559,54 @@ def processamento_de(lanc: Lancamento):
 
 
 def nomes_editaveis(lanc: Lancamento) -> bool:
-    """Nome e pasta mudam até a planilha ser gerada; depois, nunca."""
+    """
+    Nome e pasta mudam até a publicação no OneDrive; depois, nunca.
+
+    Até 17/12/2026 travavam já na planilha gerada, e uma compra que nasceu na
+    pasta errada não tinha como ir para a certa. Antes de publicar, tudo o
+    que existe está na bancada: trocar o nome guarda o que foi gerado com o
+    nome velho (`_guardar_gerados`) e reabre as etapas a partir da 3.
+    """
     if not lanc.processo_iniciado:
         return True
-    return Etapa.AUTORIZACAO not in processamento_de(lanc).resultados
+    return Etapa.PUBLICACAO not in processamento_de(lanc).resultados
+
+
+#: Etapas refeitas quando nome ou pasta mudam depois da planilha gerada.
+ETAPAS_DO_NOME = (Etapa.AUTORIZACAO, Etapa.PDF_AUTORIZACAO, Etapa.PDF_FINAL,
+                  Etapa.PUBLICACAO, Etapa.EMAIL)
+
+#: Subpasta da bancada que recebe o que foi gerado com o nome anterior.
+PASTA_SUBSTITUIDOS = "substituidos"
+
+
+def _guardar_gerados(lanc: Lancamento, amb) -> list[str]:
+    """
+    Tira da bancada o que a automação gerou com o nome anterior.
+
+    Ficando, o `…__autorizacao.pdf` velho voltaria como documento na próxima
+    coleta (ela só pula o que começa com o nome ATUAL). Nada é apagado: vai
+    para `substituidos/` dentro da própria bancada, que a coleta não abre.
+    """
+    if not lanc.processo_nome or lanc.processo_competencia is None:
+        return []
+    bancada = amb.pasta_trabalho(id_da_conta(lanc.id), lanc.processo_competencia)
+    destino = bancada / PASTA_SUBSTITUIDOS
+    movidos = []
+    for arq in sorted(bancada.iterdir()):
+        if arq.is_file() and arq.stem.startswith(lanc.processo_nome):
+            destino.mkdir(exist_ok=True)
+            alvo = destino / arq.name
+            n = 2
+            while alvo.exists():
+                alvo = destino / f"{arq.stem} ({n}){arq.suffix}"
+                n += 1
+            arq.rename(alvo)
+            movidos.append(arq.name)
+    if movidos:
+        log.info("lançamento %s: nome trocado; guardados em %s: %s",
+                 lanc.id, destino, ", ".join(movidos))
+    return movidos
 
 
 def iniciar(lanc_id: int, *, curto: str, pasta: str, raiz: str | None = None,
@@ -435,8 +635,8 @@ def iniciar(lanc_id: int, *, curto: str, pasta: str, raiz: str | None = None,
         raise ErroProcesso("informe o nome que vai no arquivo e a pasta do beneficiário")
     if not nomes_editaveis(lanc):
         raise ErroProcesso(
-            f"a autorização já foi gerada como “{lanc.processo_nome}” — nome e pasta "
-            "não mudam mais (o arquivo antigo voltaria como documento na coleta)")
+            f"a autorização “{lanc.processo_nome}” já foi publicada no OneDrive — nome "
+            "e pasta não mudam mais (o arquivo publicado ficaria órfão na pasta antiga)")
 
     # Campo ausente do formulário (None) mantém o que estava; em branco
     # volta à pasta padrão.
@@ -450,6 +650,17 @@ def iniciar(lanc_id: int, *, curto: str, pasta: str, raiz: str | None = None,
     primeira_vez = not lanc.processo_iniciado
     competencia = lanc.processo_competencia or Competencia.de_data(lanc.vencimento)
     nome = _nome_livre(lanc, curto, pasta, competencia, amb, raiz_efetiva)
+    mudou = (not primeira_vez and (
+        nome != lanc.processo_nome or pasta != lanc.processo_pasta
+        or (raiz_gravada or "") != (lanc.processo_raiz or "")))
+    if mudou and Etapa.AUTORIZACAO in processamento_de(lanc).resultados:
+        # Planilha já gerada com o nome velho: guarda o que foi gerado e
+        # reabre da etapa 3 em diante. Coleta e pasta do mês ficam.
+        _guardar_gerados(lanc, amb)
+        for etapa in ETAPAS_DO_NOME:
+            estado.reabrir(id_da_conta(lanc.id), competencia, etapa)
+        log.info("lançamento %s: nome/pasta trocados (%s → %s); etapas 3 a 7 reabertas",
+                 lanc.id, lanc.processo_nome, nome)
     gravar_processo(lanc.id, competencia=competencia, nome=nome, pasta=pasta,
                     raiz=raiz_gravada)
     if primeira_vez:
@@ -495,7 +706,13 @@ def sincronizar(antes: Lancamento, depois: Lancamento) -> list[str]:
     if mudancas:
         estado.salvar_dados(id_da_conta(depois.id), depois.processo_competencia, **mudancas)
         log.info("lançamento %s: levado ao processo — %s", depois.id, ", ".join(mudancas))
-    return list(mudancas)
+    levados = list(mudancas)
+    # Motivo e forma (linha 42) não passam pelo processamento: a conta é
+    # montada do lançamento a cada etapa. Entram na lista só para o recado
+    # pedir que a planilha seja gerada de novo.
+    if antes.motivo != depois.motivo:
+        levados.append("motivo")
+    return levados
 
 
 def resumo(lanc: Lancamento) -> dict | None:
@@ -522,7 +739,8 @@ def resumo(lanc: Lancamento) -> dict | None:
         "concluido": proxima is None,
         "proxima": proxima,
         "com_erro": proc.tem_erro,
-        "editavel": Etapa.AUTORIZACAO not in proc.resultados,
+        "editavel": Etapa.PUBLICACAO not in proc.resultados,
+        "planilha_gerada": Etapa.AUTORIZACAO in proc.resultados,
         "documentos": len(proc.documentos),
         "mes_diferente": (lanc.vencimento is not None
                           and Competencia.de_data(lanc.vencimento) != lanc.processo_competencia),

@@ -98,7 +98,9 @@ CREATE TABLE IF NOT EXISTS lancamento (
     -- F29 e H29 da autorização (NATUREZA 1 / SUB OPERAÇÃO e NATUREZA 2 /
     -- DESCRIÇÃO). Vazio = ainda não escolhida.
     natureza1            TEXT NOT NULL DEFAULT '',
-    natureza2            TEXT NOT NULL DEFAULT ''
+    natureza2            TEXT NOT NULL DEFAULT '',
+    -- F26 da autorização (MOTIVO). Vazio = o que o modelo traz.
+    motivo               TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_lancamento_primeira ON lancamento (primeira_competencia);
@@ -117,6 +119,8 @@ _COLUNAS_NOVAS = {
         # 25/11/2026: as naturezas passaram a ser escolhidas no lançamento.
         ("natureza1", "TEXT NOT NULL DEFAULT ''"),
         ("natureza2", "TEXT NOT NULL DEFAULT ''"),
+        # 17/12/2026: o MOTIVO (F26) passou a ser escolhido no lançamento.
+        ("motivo", "TEXT NOT NULL DEFAULT ''"),
     ),
 }
 
@@ -477,6 +481,8 @@ class Lancamento:
     #: F29 (NATUREZA 1 / SUB OPERAÇÃO) e H29 (NATUREZA 2 / DESCRIÇÃO).
     natureza1: str = ""
     natureza2: str = ""
+    #: F26 (MOTIVO). Vazio = o que o modelo traz ("MATERIAIS").
+    motivo: str = ""
 
     @property
     def cancelado(self) -> bool:
@@ -528,6 +534,7 @@ class Lancamento:
             processo_nome=l["processo_nome"] or "", processo_pasta=l["processo_pasta"] or "",
             processo_raiz=l["processo_raiz"] or "",
             natureza1=l["natureza1"] or "", natureza2=l["natureza2"] or "",
+            motivo=l["motivo"] or "",
         )
 
 
@@ -603,6 +610,7 @@ def _validar_e_montar(campos: dict[str, Any]) -> dict[str, Any]:
         "observacao": str(campos.get("observacao") or "").strip(),
         "natureza1": str(campos.get("natureza1") or "").strip(),
         "natureza2": str(campos.get("natureza2") or "").strip(),
+        "motivo": " ".join(str(campos.get("motivo") or "").split()).upper(),
     }
 
 
@@ -641,6 +649,7 @@ def atualizar_lancamento(id_: int, mudancas: dict[str, Any]) -> Lancamento:
         "vencimento": atual.vencimento, "reserva_id": atual.reserva_id,
         "pagante": atual.pagante, "observacao": atual.observacao,
         "natureza1": atual.natureza1, "natureza2": atual.natureza2,
+        "motivo": atual.motivo,
     }
     campos.update(mudancas)
     colunas = _validar_e_montar(campos)
