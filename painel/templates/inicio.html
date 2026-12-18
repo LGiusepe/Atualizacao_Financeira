@@ -136,9 +136,15 @@
         </td>
         <td>
           <div class="trilha" title="{{ l.progresso }} de {{ ETAPAS|length }} etapas">
+            {# Conta concluída (ou enviada por fora) já foi enviada: a trilha
+               fica toda verde. Antes, etapa feita com ressalva (atenção)
+               continuava laranja, e a linha dizia "concluída" ao lado de um
+               bloquinho de "revisar". A ressalva segue no texto do mouse. #}
+            {% set fechada = l.concluido or l.proc.enviado_por_fora %}
             {% for e in ETAPAS %}
               {% set s = l.situacoes[e] %}
-              <span class="{{ CORES_SITUACAO[s][0] }}" title="{{ e.rotulo }}: {{ CORES_SITUACAO[s][1] }}"></span>
+              <span class="{{ 'ok' if fechada else CORES_SITUACAO[s][0] }}"
+                    title="{{ e.rotulo }}: {{ ('concluído' ~ (' (com ressalva)' if s == Situacao.ATENCAO else '')) if fechada else CORES_SITUACAO[s][1] }}"></span>
             {% endfor %}
           </div>
         </td>
